@@ -10,3 +10,5 @@ platform-tools/
 *.exe
 *.msi
 out/
+
+source/DB/

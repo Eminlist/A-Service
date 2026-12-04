@@ -158,7 +158,8 @@ LOG_PATH = os.path.join(_log_dir, "telefon_detektoru_log.txt")
 
 # ---- İstifadəçi ayarları (settings.json). EXE yanında "portable.flag" faylı varsa
 # portativ rejim: ayarlar EXE yanında saxlanır, kompüterdə iz qalmır.
-_SETTINGS_DEFAULT = {"autoupdate": True, "sound": True, "hotkey": True, "lang": "az"}
+_SETTINGS_DEFAULT = {"autoupdate": True, "sound": True, "hotkey": True, "lang": "az",
+                     "theme": "dark", "accent": "green"}
 _settings_cache = None
 
 
@@ -599,6 +600,9 @@ PHONE_FIELDS = [
     ("charge", "Şarj"),
     ("usb_hint", "USB ipucu"),
     ("storage", "Yaddaş"),
+    ("ram", "RAM"),
+    ("uptime", "İşləmə müddəti"),
+    ("imei_warn", "IMEI yoxlaması"),
     ("sn_info", "SN tarixi"),
     ("activation", "Aktivləşmə"),
     ("root", "Root"),
@@ -768,12 +772,87 @@ MODEL_DB_MIN_MODELS = 10000     # bundan azdırsa — yükləmə yarımçıqdır
 MODEL_DB_NAME = "phone_models.json.gz"
 
 
-def _user_db_path() -> str:
-    if os.access(_base_dir, os.W_OK):
-        return os.path.join(_base_dir, MODEL_DB_NAME)
+def _db_dir() -> str:
+    """Baza qovluğu: proqramın quraşdırıldığı yerdə 'DB' (məs. D:\\A-Service\\DB).
+    Yazmaq olmursa LOCALAPPDATA-da ehtiyat qovluq."""
+    folder = os.path.join(_base_dir, "DB")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        if os.access(folder, os.W_OK):
+            return folder
+    except OSError:
+        pass
     folder = os.path.join(os.environ.get("LOCALAPPDATA", _base_dir), "TelefonDetektoru")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, MODEL_DB_NAME)
+    return folder
+
+
+def _user_db_path() -> str:
+    return os.path.join(_db_dir(), MODEL_DB_NAME)
+
+
+# ---- Tarixçə: hər telefon ayrılanda son məlumat bloku history.jsonl-a yazılır (limitsiz)
+_last_history = None
+
+
+def _history_path() -> str:
+    return os.path.join(_db_dir(), "history.jsonl")
+
+
+def history_add(text: str):
+    global _last_history
+    if not text or text == _last_history:
+        return
+    _last_history = text
+    try:
+        import json
+        rec = json.dumps({"t": datetime.now().strftime("%Y-%m-%d %H:%M"), "text": text},
+                         ensure_ascii=False)
+        with open(_history_path(), "a", encoding="utf-8") as f:
+            f.write(rec + "\n")
+    except Exception as e:
+        log_error("history_add", e)
+
+
+def history_load() -> list:
+    """[(tarix, mətn), ...] — köhnədən yeniyə."""
+    rows = []
+    try:
+        import json
+        with open(_history_path(), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    rows.append((d["t"], d["text"]))
+                except Exception:
+                    pass
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log_error("history_load", e)
+    return rows
+
+
+def _is_bad(line: str) -> bool:
+    """Xəbərdarlıq sətirləri (⚠) və köhnə yamaq qırmızı göstərilir."""
+    return "⚠" in line or "köhnədir" in line
+
+
+# Vurğu rəngləri: ad, tünd temada rəng, açıq temada rəng
+ACCENTS = {
+    "green": ("Yaşıl", "#39ff7a", "#0b8a3a"),
+    "teal": ("Firuzəyi", "#4fd1c0", "#0a8f84"),
+    "blue": ("Mavi", "#5aa9ff", "#1f6fd1"),
+    "amber": ("Sarı", "#ffc94a", "#b07a00"),
+    "purple": ("Bənövşəyi", "#b583ff", "#7a43c7"),
+    "red": ("Qırmızı", "#ff7a7a", "#cc2f2f"),
+}
+THEMES = {
+    "dark": {"BG": "#16181d", "BAR_BG": "#1b1e24", "BTN_BG": "#20232a",
+             "BTN_ACTIVE_BG": "#2b2f39", "LINE": "#2c3039", "MUT": "#8b919c", "BAD": "#ff5c5c"},
+    "light": {"BG": "#f2f4f7", "BAR_BG": "#e3e7ec", "BTN_BG": "#dde2e8",
+              "BTN_ACTIVE_BG": "#cfd5dc", "LINE": "#c2c8d0", "MUT": "#5b6370", "BAD": "#cc2f2f"},
+}
 
 
 def _load_db_file(path: str) -> dict:
@@ -2122,7 +2201,7 @@ def patch_with_age(patch):
         return patch
     t = _dt.date.today()
     months = (t.year - d.year) * 12 + (t.month - d.month)
-    return f"{patch} ⚠ köhnədir ({months} ay)" if months >= 12 else patch
+    return f"{patch} · köhnədir ({months} ay)" if months >= 12 else patch
 
 
 def apple_sn_info(sn):
@@ -2139,6 +2218,16 @@ def _split_sections(text: str) -> dict:
     return {parts[i]: parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
 
 
+def _luhn_ok(num: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(num)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
 def adb_extras(serial, props):
     """ADB ilə tək shell çağırışında batareya, yaddaş, root, MAC, SIM, sensor, casus
     proqram yoxlaması. Heç nə tapılmasa sahə boş qalır (göstərilmir)."""
@@ -2151,6 +2240,8 @@ def adb_extras(serial, props):
            "echo @@SU; ls /system/xbin/su /system/bin/su /sbin/su /su/bin/su /data/adb/magisk 2>/dev/null; "
            "echo @@WIFI; cat /sys/class/net/wlan0/address 2>/dev/null; "
            "echo @@BT; settings get secure bluetooth_address 2>/dev/null; "
+           "echo @@UP; cat /proc/uptime 2>/dev/null; "
+           "echo @@MEM; grep MemTotal /proc/meminfo 2>/dev/null; "
            "echo @@FEAT; pm list features 2>/dev/null; "
            "echo @@PKG; pm list packages 2>/dev/null")
     try:
@@ -2170,7 +2261,8 @@ def adb_extras(serial, props):
     if kv.get("level", "").isdigit():
         bits.append(f"{kv['level']}%")
     if kv.get("temperature", "").lstrip("-").isdigit():
-        bits.append(f"{int(kv['temperature']) / 10:.1f} °C")
+        t_c = int(kv["temperature"]) / 10
+        bits.append(f"{t_c:.1f} °C" + (" ⚠ isti" if t_c >= 45 else ""))
     full, des = sec.get("FULL", ""), sec.get("DES", "")
     if full.isdigit() and des.isdigit() and int(des) > 0:
         bits.append(f"sağlamlıq {min(100, round(int(full) * 100 / int(des)))}%")
@@ -2205,7 +2297,23 @@ def adb_extras(serial, props):
             nominal = next((n for n in (8, 16, 32, 64, 128, 256, 512, 1024, 2048) if n >= total_gb), None)
             r["storage"] = (f"{nominal} GB (istifadəçi hissəsi {total_gb:.0f} GB, boş {avail_gb:.0f} GB)"
                             if nominal else f"{total_gb:.0f} GB")
+            dev = ((props.get("ro.boot.bootdevice") or "") + (props.get("ro.boot.storage_type") or "")).lower()
+            kind = "UFS" if "ufs" in dev else ("eMMC" if ("mmc" in dev or "sdhci" in dev) else "")
+            if kind:
+                r["storage"] += f" · {kind}"
             break
+
+    # --- işləmə müddəti, RAM ---
+    up = sec.get("UP", "").split()
+    if up and re.fullmatch(r"\d+(\.\d+)?", up[0]):
+        secs = int(float(up[0]))
+        d, h = secs // 86400, secs % 86400 // 3600
+        r["uptime"] = f"{d} gün {h} saat" if d else f"{h} saat {secs % 3600 // 60} dəq"
+    m = re.search(r"MemTotal:\s+(\d+)", sec.get("MEM", ""))
+    if m:
+        ram_gb = int(m.group(1)) / 1024 / 1024
+        nom = next((n for n in (1, 2, 3, 4, 6, 8, 12, 16, 24) if n >= ram_gb), None)
+        r["ram"] = f"{nom} GB" if nom else f"{ram_gb:.1f} GB"
 
     # --- root / bootloader ---
     su = [l for l in sec.get("SU", "").splitlines() if l.startswith("/") and "No such" not in l]
@@ -2236,6 +2344,8 @@ def adb_extras(serial, props):
             imeis.append(v)
     if imeis:
         r["imei"] = imeis[0]
+        if not _luhn_ok(imeis[0]):
+            r["imei_warn"] = "yoxlama rəqəmi (Luhn) səhvdir ⚠"
         if len(imeis) > 1:
             r["imei2"] = imeis[1]
     sim_state = props.get("gsm.sim.state")
@@ -3315,6 +3425,9 @@ def format_samsung_block(info: dict) -> str:
         f"Batareya : {extras.get('battery')}" if extras.get("battery") else None,
         f"Şarj : {extras.get('charge')}" if extras.get("charge") else None,
         f"USB ipucu : {extras.get('usb_hint')}" if extras.get("usb_hint") else None,
+        f"RAM : {extras.get('ram')}" if extras.get("ram") else None,
+        f"İşləmə müddəti : {extras.get('uptime')}" if extras.get("uptime") else None,
+        f"IMEI yoxlaması : {extras.get('imei_warn')}" if extras.get("imei_warn") else None,
         f"Yaddaş : {extras.get('storage')}" if extras.get("storage") and not info.get("storage") else None,
         f"Bootloader : {extras.get('bootloader')}" if extras.get("bootloader") else None,
         f"Root : {extras.get('root')}" if extras.get("root") else None,
@@ -4343,6 +4456,7 @@ class App:
     LINE = "#2c3039"        # nazik haşiyə/ayırıcı
     MUT = "#8b919c"         # tutqun yazı
     TOP_Y = 48              # yuxarıdan məsafə — digər pəncərələrin ✕ düymələrini örtməsin
+    BAD = "#ff5c5c"         # xəbərdarlıq / köhnə yamaq — qırmızı
     EMPTY_MSG = "Telefon qoşulmasını gözləyirəm..."
 
     def __init__(self, root):
@@ -4394,7 +4508,8 @@ class App:
         # Yazı rejimi: şəffaf fonda ağ yazı + nazik qara kontur — açıq rəngli
         # pəncərələrin üstündə də oxunsun
         self.text_font = tkfont.Font(root=root, family="Consolas", size=10, weight="bold")
-        self.textview = tk.Canvas(root, bg=self.CLEAR_BG, highlightthickness=0, bd=0)
+        self.textview = tk.Canvas(root, bg=self.BG, highlightthickness=1, bd=0,
+                                  highlightbackground=self.LINE)
         # Siçan nişanın və ya yazının üstünə gələndə tam proqram açılır
         for w in (self.mini, self.textview):
             w.bind("<Enter>", lambda e: self._show("full"))
@@ -4416,6 +4531,12 @@ class App:
         close_lbl.bind("<Button-1>", lambda e: self.on_close())
         close_lbl.bind("<Enter>", lambda e: close_lbl.config(fg="#ff6b6b"))
         close_lbl.bind("<Leave>", lambda e: close_lbl.config(fg=self.MUT))
+        gear = tk.Label(bar, text="⚙", bg=self.BAR_BG, fg=self.MUT,
+                        font=("Segoe UI Symbol", 10), cursor="hand2")
+        gear.pack(side="right", padx=(0, 2))
+        gear.bind("<Button-1>", lambda e: self.open_settings())
+        gear.bind("<Enter>", lambda e: gear.config(fg=self.ACCENT))
+        gear.bind("<Leave>", lambda e: gear.config(fg=self.MUT))
         ver_chip = tk.Label(bar, text=APP_VERSION, bg=self.BTN_BG, fg=self.MUT,
                             font=("Segoe UI", 7), padx=6, pady=1)
         ver_chip.pack(side="right", padx=(0, 7))
@@ -4447,6 +4568,10 @@ class App:
         self.btn_update_db = self._tile(rec_row, "Baza yenilə", self.update_db)
         self.btn_update_db.pack(side="left", expand=True, fill="x", padx=(3, 0))
 
+        imei_row = tk.Frame(self.full, bg=self.BG)
+        imei_row.pack(fill="x", padx=6, pady=(6, 0))
+        self._tile(imei_row, "İMEI yoxla (qeydiyyat · bəyan)", self.check_imei).pack(fill="x")
+
         # Status: kiçik "pill"-lər (MTP / Fastboot / Baza). Keçici mesajlar
         # (Reboot edilir..., Baza nəticəsi) tək tutqun sətir kimi görünür.
         self.status_var = tk.StringVar(value="Başladılır...")
@@ -4470,30 +4595,6 @@ class App:
                                   highlightcolor=self.LINE, cursor="hand2", padx=6, pady=5)
         self.btn_d_rw.pack(side="left", expand=True, fill="x", padx=(3, 0))
 
-        # Avto-başlatma açar/bağlayıcı (Windows açılanda proqram özü başlasın)
-        a_row = tk.Frame(self.full, bg=self.BG)
-        a_row.pack(side="bottom", fill="x", padx=6, pady=(0, 3))
-        self.btn_auto = tk.Button(a_row, command=self.toggle_autostart,
-                                  font=("Segoe UI", 8), relief="flat", borderwidth=0,
-                                  highlightthickness=1, highlightbackground=self.LINE,
-                                  highlightcolor=self.LINE, cursor="hand2", padx=6, pady=5,
-                                  bg=self.BTN_BG, fg=self.MUT)
-        self.btn_auto.pack(fill="x")
-        self._refresh_auto_button()
-
-        # Ayarlar sırası: səs, avto-yeniləmə
-        s_row = tk.Frame(self.full, bg=self.BG)
-        s_row.pack(side="bottom", fill="x", padx=6, pady=(0, 3))
-        self._setting_btns = {}
-        for key, cmd in (("sound", self.toggle_sound), ("autoupdate", self.toggle_autoupdate),
-                         ):
-            b = tk.Button(s_row, command=cmd, font=("Segoe UI", 8), relief="flat", borderwidth=0,
-                          highlightthickness=1, highlightbackground=self.LINE, highlightcolor=self.LINE,
-                          cursor="hand2", padx=4, pady=5, bg=self.BTN_BG, fg=self.MUT)
-            b.pack(side="left", expand=True, fill="x", padx=(0 if key == "sound" else 3, 0))
-            self._setting_btns[key] = b
-        self._refresh_setting_buttons()
-
         body = tk.Frame(self.full, bg=self.BG)
         body.pack(fill="both", expand=True, padx=6, pady=(2, 4))
 
@@ -4505,6 +4606,7 @@ class App:
             selectbackground="#3a6ea5", relief="flat", borderwidth=0,
         )
         self.text.pack(side="left", fill="both", expand=True)
+        self.text.tag_configure("bad", foreground=self.BAD)
 
         # Mətni siçanla kopyalamaq: sürüşdürüb seç → sağ klik "Kopyala"
         # (və ya Ctrl+C); "Hamısını kopyala" bütün bloku götürür
@@ -4547,6 +4649,7 @@ class App:
 
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
+        self.apply_theme()
         self._poll_d()
         if settings().get("hotkey", True):
             HotkeyThread(lambda: self.root.after(0, self.toggle_full)).start()
@@ -4684,13 +4787,11 @@ class App:
         max_lines = max(3, (self.root.winfo_screenheight() - self._top - 40 - pad * 2) // ls)
         if len(lines) > max_lines:
             lines = lines[:max_lines - 1] + ["…"]
-        text = "\n".join(lines)
         w = max(f.measure(line) for line in lines) + pad * 2
         h = ls * len(lines) + pad * 2
-        for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):
-            c.create_text(pad + dx, pad + dy, text=text, anchor="nw",
-                          font=self.text_font, fill="#000000")
-        c.create_text(pad, pad, text=text, anchor="nw", font=self.text_font, fill=self.INFO_FG)
+        for i, line in enumerate(lines):
+            c.create_text(pad, pad + i * ls, text=line, anchor="nw", font=f,
+                          fill=self.BAD if _is_bad(line) else self.ACCENT)
         return w, h
 
     def _apply_view(self):
@@ -4762,13 +4863,173 @@ class App:
                      highlightthickness=1, highlightbackground=self.LINE,
                      highlightcolor=self.LINE).pack(side="left", padx=(0, 5))
 
-    # ---- Ayarlar (səs, avto-yeniləmə, dil), tez yoxlama, qısayol ----
+    # ---- Ayarlar pəncərəsi (⚙): avto-başlat, səs, avto-baza, tema, rəng, tarixçə ----
     def _refresh_setting_buttons(self):
+        btns = getattr(self, "_set_btns", None)
+        win = getattr(self, "win_set", None)
+        if not btns or win is None or not win.winfo_exists():
+            return
         st = settings()
-        txt = {"sound": "Səs: " + ("AÇIQ" if st["sound"] else "BAĞLI"),
-               "autoupdate": "Avto-baza: " + ("AÇIQ" if st["autoupdate"] else "BAĞLI")}
-        for k, b in self._setting_btns.items():
-            b.config(text=txt[k], fg=self.ACCENT if st[k] else self.MUT)
+        for k, label, on in (("autostart", "Avto-başlat", autostart_enabled()),
+                             ("sound", "Səs", st["sound"]),
+                             ("autoupdate", "Avto-baza yeniləmə", st["autoupdate"])):
+            btns[k].config(text=f"{label}: " + ("AÇIQ" if on else "BAĞLI"),
+                           fg=self.ACCENT if on else self.MUT)
+
+    def open_settings(self):
+        win = getattr(self, "win_set", None)
+        if win is not None and win.winfo_exists():
+            win.lift()
+            return
+        win = self.win_set = tk.Toplevel(self.root)
+        win.title("Ayarlar")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.configure(bg=self.BG)
+        win.geometry(f"+{max(0, self._right - self.FULL_W - 330)}+{self._top}")
+        tk.Label(win, text="Ayarlar", bg=self.BG, fg=self.ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
+        self._set_btns = {}
+        for key, cmd in (("autostart", self.toggle_autostart), ("sound", self.toggle_sound),
+                         ("autoupdate", self.toggle_autoupdate)):
+            b = self._tile(win, "", cmd)
+            b.pack(fill="x", padx=10, pady=2)
+            self._set_btns[key] = b
+        row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(8, 2))
+        tk.Label(row, text="Tema:", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8)).pack(side="left")
+        for mode, txt in (("dark", "Tünd"), ("light", "Açıq")):
+            self._tile(row, txt, lambda m=mode: self.set_theme(theme=m)).pack(side="left", padx=(6, 0))
+        row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(4, 2))
+        tk.Label(row, text="Rəng:", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8)).pack(side="left")
+        for key, (name, dark_hex, _light) in ACCENTS.items():
+            sw = tk.Button(row, text=name[0], width=3, bg=dark_hex, fg="#101010",
+                           activebackground=dark_hex, relief="flat", borderwidth=0,
+                           font=("Segoe UI", 8, "bold"), cursor="hand2",
+                           command=lambda k=key: self.set_theme(accent=k))
+            sw._keep = True      # rəng nümunəsi temaya görə dəyişməsin
+            sw.pack(side="left", padx=(6, 0))
+        self._tile(win, "Tarixçə", self.toggle_history).pack(fill="x", padx=10, pady=(8, 10))
+        self._hist_frame = None
+        self._refresh_setting_buttons()
+
+    def set_theme(self, theme=None, accent=None):
+        if theme:
+            settings()["theme"] = theme
+        if accent:
+            settings()["accent"] = accent
+        save_settings()
+        self.apply_theme()
+
+    def apply_theme(self):
+        """Tünd/açıq + 6 vurğu rəngi. Mövcud bütün vidjetlərin köhnə rəngləri yenisi ilə əvəz olunur."""
+        st = settings()
+        mode = st.get("theme") if st.get("theme") in THEMES else "dark"
+        _name, dark_hex, light_hex = ACCENTS.get(st.get("accent"), ACCENTS["green"])
+        new = dict(THEMES[mode])
+        new["ACCENT"] = light_hex if mode == "light" else dark_hex
+        keys = ("BG", "BAR_BG", "BTN_BG", "BTN_ACTIVE_BG", "LINE", "MUT", "ACCENT", "BAD")
+        mapping = {getattr(self, k).lower(): new[k] for k in keys
+                   if getattr(self, k).lower() != new[k].lower()}
+        for k in keys:
+            setattr(self, k, new[k])
+        self.FG = self.INFO_FG = self.ACCENT
+        self.STATUS_FG = self.MUT
+        opts = ("bg", "fg", "activebackground", "activeforeground", "highlightbackground",
+                "highlightcolor", "insertbackground")
+
+        def walk(w):
+            if not getattr(w, "_keep", False):
+                for opt in opts:
+                    try:
+                        cur = str(w.cget(opt)).lower()
+                    except tk.TclError:
+                        continue
+                    if cur in mapping:
+                        w.configure(**{opt: mapping[cur]})
+            for c in w.winfo_children():
+                walk(c)
+        walk(self.root)
+        self.root.configure(bg=self.BG)
+        self.text.tag_configure("bad", foreground=self.BAD)
+        ht = getattr(self, "_hist_text", None)
+        if ht is not None and ht.winfo_exists():
+            ht.tag_configure("hdr", foreground=self.ACCENT)
+            ht.tag_configure("bad", foreground=self.BAD)
+        self._render_status(self.status_var.get())
+        self._refresh_setting_buttons()
+        self._refresh_d_buttons()
+        if self.view == "text":
+            self._show("text")
+
+    # ---- Tarixçə (ayarlar pəncərəsində, aşağıda siyahı) ----
+    def toggle_history(self):
+        fr = getattr(self, "_hist_frame", None)
+        if fr is not None and fr.winfo_exists():
+            fr.destroy()
+            self._hist_frame = None
+            return
+        fr = self._hist_frame = tk.Frame(self.win_set, bg=self.BG)
+        fr.pack(fill="both", padx=10, pady=(0, 10))
+        self._hist_q = tk.StringVar()
+        ent = tk.Entry(fr, textvariable=self._hist_q, bg=self.BTN_BG, fg=self.ACCENT,
+                       insertbackground=self.ACCENT, relief="flat", font=("Segoe UI", 9),
+                       highlightthickness=1, highlightbackground=self.LINE,
+                       highlightcolor=self.ACCENT)
+        ent.pack(fill="x", pady=(0, 4), ipady=3)
+        self._hist_head = tk.Label(fr, text="", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8),
+                                   anchor="w")
+        self._hist_head.pack(fill="x")
+        box = tk.Frame(fr, bg=self.BG)
+        box.pack(fill="both")
+        ht = self._hist_text = tk.Text(box, width=56, height=18, wrap="word", bg=self.BG,
+                                       fg=self.ACCENT, font=("Consolas", 9), relief="flat",
+                                       borderwidth=0, state="disabled")
+        sb = tk.Scrollbar(box, command=ht.yview)
+        ht.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        ht.pack(side="left", fill="both")
+        ht.tag_configure("hdr", foreground=self.ACCENT, font=("Consolas", 9, "bold"))
+        ht.tag_configure("bad", foreground=self.BAD)
+        self._hist_q.trace_add("write", lambda *a: self._fill_history())
+        self._fill_history()
+        ent.focus_set()
+
+    HIST_SHOW = 300   # yalnız göstərilən say; fayl limitsizdir, axtarışla hamısına çatmaq olar
+
+    def _fill_history(self):
+        ht = getattr(self, "_hist_text", None)
+        if ht is None or not ht.winfo_exists():
+            return
+        rows = history_load()
+        q = self._hist_q.get().strip().lower()
+        found = [r for r in reversed(rows) if q in (r[0] + " " + r[1]).lower()]
+        today = datetime.now().strftime("%Y-%m-%d")
+        n_today = sum(1 for t, _ in rows if t.startswith(today))
+        more = f" (ilk {self.HIST_SHOW})" if len(found) > self.HIST_SHOW else ""
+        self._hist_head.config(text=f"Cəmi: {len(rows)} · bu gün: {n_today} · tapıldı: {len(found)}{more}")
+        ht.configure(state="normal")
+        ht.delete("1.0", "end")
+        for t, body in found[:self.HIST_SHOW]:
+            ht.insert("end", f"── {t} ──\n", "hdr")
+            for line in body.split("\n"):
+                ht.insert("end", line + "\n", "bad" if _is_bad(line) else "")
+            ht.insert("end", "\n")
+        ht.configure(state="disabled")
+
+    # ---- İMEI yoxla: IMEI kopyalanır, rəsmi səhifələr açılır (giriş istifadəçinin özü edir) ----
+    def check_imei(self):
+        m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", self._display_text())
+        if not m:
+            self.status_var.set("IMEI tapılmadı — telefon oxunmayıb")
+            return
+        imei = m.group(1)
+        self._to_clipboard(imei)
+        import webbrowser
+        webbrowser.open("https://my.gov.az/services/verification-of-imei-code-of-mobile-devices?serviceLabel=VOICOMD")
+        webbrowser.open("https://e.customs.gov.az/cabinet/check-imei")
+        self.status_var.set(f"IMEI {imei} kopyalandı — səhifələrdə yapışdırın")
 
     def toggle_sound(self):
         settings()["sound"] = not settings()["sound"]
@@ -4788,14 +5049,9 @@ class App:
             self._show("full")
 
     # ---- Avto-başlatma ----
-    def _refresh_auto_button(self):
-        on = autostart_enabled()
-        self.btn_auto.config(text="Avto-başlat: AÇIQ" if on else "Avto-başlat: BAĞLI",
-                             fg=self.ACCENT if on else self.MUT)
-
     def toggle_autostart(self):
         set_autostart(not autostart_enabled())
-        self._refresh_auto_button()
+        self._refresh_setting_buttons()
 
     # ---- D diski: yalnız oxu / yaz+oxu ----
     def _d_readonly(self):
@@ -5038,6 +5294,7 @@ class App:
         if dev_id in self._active:
             if self._is_phone_key(dev_id):
                 play_sound(False)
+                history_add(self._active[dev_id])
             del self._active[dev_id]
             self._render()
             self._apply_view()
@@ -5051,6 +5308,10 @@ class App:
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", self._display_text() + "\n")
+        self.text.tag_remove("bad", "1.0", "end")
+        for i, line in enumerate(self._display_text().split("\n"), 1):
+            if _is_bad(line):
+                self.text.tag_add("bad", f"{i}.0", f"{i}.end")
         self.text.configure(state="disabled")
         # Tam pəncərə açıqdırsa məlumat dəyişəndə hündürlüyü də yenilə
         if getattr(self, "view", None) == "full" and hasattr(self, "_right"):
@@ -5102,6 +5363,9 @@ class App:
         self.root.after(0, apply)
 
     def on_close(self):
+        for k, v in list(self._active.items()):
+            if self._is_phone_key(k):
+                history_add(v)
         self.watcher.stop()
         self.fastboot_watcher.stop()
         self.adb_watcher.stop()
