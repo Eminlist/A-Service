@@ -2219,6 +2219,23 @@ def _split_sections(text: str) -> dict:
     return {parts[i]: parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
 
 
+def _sim_line(state, oper):
+    """'LOADED,LOADED' + 'BAKCELL,Nar' -> 'Bakcell · Nar' (təkrarsız, texniki sözsüz)."""
+    sts = [x.strip().upper() for x in (state or "").split(",") if x.strip()]
+    ops = []
+    for x in (oper or "").split(","):
+        x = x.strip()
+        if x and x.lower() not in ("unknown", "null", "none") and x.lower() not in [o.lower() for o in ops]:
+            ops.append(x.title() if x.isupper() else x)
+    odd = [x for x in dict.fromkeys(sts) if x not in ("LOADED", "ABSENT")]
+    parts = list(ops) + (["/".join(odd)] if odd else [])
+    if parts:
+        return " · ".join(parts)
+    if sts and all(x == "ABSENT" for x in sts):
+        return "SIM yoxdur"
+    return "SIM var" if sts else None
+
+
 def _luhn_ok(num: str) -> bool:
     total = 0
     for i, ch in enumerate(reversed(num)):
@@ -2351,8 +2368,9 @@ def adb_extras(serial, props):
             r["imei2"] = imeis[1]
     sim_state = props.get("gsm.sim.state")
     oper = (props.get("gsm.operator.alpha") or "").strip(", ")
-    if sim_state or oper:
-        r["sim"] = " · ".join(x for x in (sim_state, oper) if x)
+    sim = _sim_line(sim_state, oper)
+    if sim:
+        r["sim"] = sim
 
     # --- sensorlar ---
     feats = sec.get("FEAT", "")
@@ -4717,25 +4735,35 @@ class GovImeiChecker:
         finally:
             self._kill()
 
-    def check(self, imei, on_status):
-        """{'decl': str|None, 'reg': str|None, 'need_login': bool, 'captcha': bool}"""
-        res = {"decl": None, "reg": None, "need_login": False}
+    def check_decl(self, imei, on_status):
+        """Gömrük bəyanı (girişsiz, gizli). -> mətn | None"""
         if not self.chrome:
             raise RuntimeError("Chrome tapılmadı")
         self._kill()
         on_status("Bəyan yoxlanır…")
         self._launch(GOV_CUSTOMS_URL, False)
         try:
+            kw = [r"bəyannamə", r"tapılmad", r"mövcud"]
             try:
                 self._cmd("Network.enable")
                 self._goto(GOV_CUSTOMS_URL)
-                kw = [r"bəyannamə", r"tapılmad", r"mövcud"]
                 text = self._submit(imei, kw, False)
-                res["decl"] = self._pick(text, [r"bəyannamə", r"tapılmad"])
+                return self._pick(text, [r"bəyannamə", r"tapılmad"])
             except _GovCaptcha:
-                res["decl"] = self._visible_retry(imei, GOV_CUSTOMS_URL, [r"bəyannamə", r"tapılmad", r"mövcud"],
-                                                  [r"bəyannamə", r"tapılmad"], on_status)
-            on_status("Qeydiyyat yoxlanır…")
+                return self._visible_retry(imei, GOV_CUSTOMS_URL, kw, [r"bəyannamə", r"tapılmad"], on_status)
+        finally:
+            self._kill()
+
+    def check_reg(self, imei, on_status):
+        """my.gov.az qeydiyyat. -> {'reg': str|None, 'need_login': bool, 'note': str|None}"""
+        res = {"reg": None, "need_login": False}
+        if not self.chrome:
+            raise RuntimeError("Chrome tapılmadı")
+        self._kill()
+        on_status("Qeydiyyat yoxlanır…")
+        self._launch(GOV_SERVICE_URL, False)
+        try:
+            self._cmd("Network.enable")
             self._load_cookies()
             self._goto(GOV_SERVICE_URL)
             end = time.time() + 25
@@ -4920,7 +4948,7 @@ class App:
 
         imei_row = tk.Frame(self.full, bg=self.BG)
         imei_row.pack(fill="x", padx=6, pady=(6, 0))
-        self._tile(imei_row, "İMEI yoxla (qeydiyyat · bəyan) — arxa fonda", self.check_imei).pack(fill="x")
+        self._tile(imei_row, "Qeydiyyat yoxla (my.gov.az)", self.check_imei).pack(fill="x")
 
         # Status: kiçik "pill"-lər (MTP / Fastboot / Baza). Keçici mesajlar
         # (Reboot edilir..., Baza nəticəsi) tək tutqun sətir kimi görünür.
@@ -5382,41 +5410,45 @@ class App:
 
     # ---- İMEI yoxla: Chrome ilə arxa fonda (bəyan girişsiz, qeydiyyat my.gov.az girişi ilə) ----
     def _gov_auto(self, text):
+        """Bəyan: telefon oxunanda avtomatik (gizli). Hər IMEI bir dəfə."""
         m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", text or "")
-        if m and m.group(1) not in self._gov_tried and not self._gov_busy:
+        if m and m.group(1) not in self._gov_tried:
             self._gov_tried.add(m.group(1))
-            self._gov_start(m.group(1), manual=False)
+            self._gov_run(m.group(1), reg=False, manual=False)
 
     def check_imei(self):
+        """Qeydiyyat: yalnız düyməyə basanda."""
         m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", self._display_text())
         if not m:
             self.status_var.set("IMEI tapılmadı — telefon oxunmayıb")
             return
-        if self._gov_busy:
-            self.status_var.set("İMEI yoxlaması artıq gedir…")
-            return
-        self._gov_start(m.group(1), manual=True)
+        self._gov_run(m.group(1), reg=True, manual=True)
 
-    def _gov_start(self, imei, manual):
+    def _gov_run(self, imei, reg, manual):
+        if self._gov_busy:
+            if manual:
+                self.status_var.set("İMEI yoxlaması artıq gedir…")
+            return
         self._gov_busy = True
         ui = lambda f: self.root.after(0, f)
         status = lambda t: ui(lambda: self.status_var.set(t))
 
         def work():
+            r = self._gov_res.setdefault(imei, {})
             try:
-                res = self._gov.check(imei, status)
-                if res.get("need_login") and (manual or not self._gov_prompted):
-                    self._gov_prompted = True
-                    ok = self._gov.login(status)
-                    if ok:
-                        res = self._gov.check(imei, status)
-                    else:
-                        res["note"] = "my.gov.az girişi tamamlanmadı"
-                elif res.get("need_login"):
-                    res["note"] = "Giriş lazımdır — İMEI yoxla düyməsini basın"
-                self._gov_res[imei] = res
+                if reg:
+                    out = self._gov.check_reg(imei, status)
+                    if out.get("need_login"):
+                        if self._gov.login(status):
+                            out = self._gov.check_reg(imei, status)
+                        else:
+                            out = {"reg": None, "note": "my.gov.az girişi tamamlanmadı"}
+                    r["reg"] = out.get("reg")
+                    r["note"] = out.get("note")
+                else:
+                    r["decl"] = self._gov.check_decl(imei, status)
             except Exception as e:
-                self._gov_res[imei] = {"note": f"Yoxlama alınmadı: {e}"}
+                r["note"] = f"Yoxlama alınmadı: {e}"
             finally:
                 self._gov_busy = False
                 ui(self._gov_done)
@@ -5713,7 +5745,11 @@ class App:
         def line(label, v):
             v = v or "oxunmadı"
             return f"{label}: {v}" + (" ⚠" if _GOV_BAD_RE.search(v) else "")
-        extra = [line("Bəyan       ", r.get("decl")), line("Qeydiyyat  ", r.get("reg"))]
+        extra = []
+        if "decl" in r:
+            extra.append(line("Bəyan       ", r.get("decl")))
+        if "reg" in r:
+            extra.append(line("Qeydiyyat  ", r.get("reg")))
         if r.get("note"):
             extra.append(r["note"])
         return block + "\nİMEI yoxlama (rəsmi saytlar):\n  " + "\n  ".join(extra)
