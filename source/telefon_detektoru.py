@@ -597,6 +597,7 @@ PHONE_FIELDS = [
     ("bt_mac", "BT MAC"),
     ("battery", "Batareya"),
     ("charge", "Şarj"),
+    ("usb_hint", "USB ipucu"),
     ("storage", "Yaddaş"),
     ("sn_info", "SN tarixi"),
     ("activation", "Aktivləşmə"),
@@ -2189,6 +2190,11 @@ def adb_extras(serial, props):
         chg.append(f"{sign}{ma:.0f} mA")
     if chg:
         r["charge"] = ", ".join(chg)
+    # USB ipucu: ADB işləyir (data xətti var), amma şarj zəifdir — ehtimaldır, qəti deyil
+    lvl = int(kv["level"]) if kv.get("level", "").isdigit() else 100
+    if kv.get("usb powered") == "true" and cur.isdigit() and lvl < 90 and not sec.get("CUR", "").startswith("-"):
+        if ma < 150:
+            r["usb_hint"] = f"şarj çox zəifdir ({ma:.0f} mA) — kabel/konnektor, VBUS və ya GND kontaktı şübhəli"
 
     # --- yaddaş ---
     for line in sec.get("DF", "").splitlines():
@@ -3308,6 +3314,7 @@ def format_samsung_block(info: dict) -> str:
         f"BT MAC : {extras.get('bt_mac')}" if extras.get("bt_mac") else None,
         f"Batareya : {extras.get('battery')}" if extras.get("battery") else None,
         f"Şarj : {extras.get('charge')}" if extras.get("charge") else None,
+        f"USB ipucu : {extras.get('usb_hint')}" if extras.get("usb_hint") else None,
         f"Yaddaş : {extras.get('storage')}" if extras.get("storage") and not info.get("storage") else None,
         f"Bootloader : {extras.get('bootloader')}" if extras.get("bootloader") else None,
         f"Root : {extras.get('root')}" if extras.get("root") else None,
