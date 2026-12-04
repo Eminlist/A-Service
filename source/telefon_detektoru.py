@@ -4468,7 +4468,7 @@ class IPhoneWatcher(threading.Thread):
 GOV_LOGIN_URL = "https://mygovid.gov.az/auth/with-pin"
 GOV_SERVICE_URL = "https://my.gov.az/services/verification-of-imei-code-of-mobile-devices?serviceLabel=VOICOMD"
 GOV_CUSTOMS_URL = "https://e.customs.gov.az/cabinet/check-imei"
-_GOV_BAD_RE = re.compile(r"yoxdur|mövcud deyil|tapılmad|bloklan|qadağan|qeydiyyatsız|olunmayıb", re.I)
+_GOV_BAD_RE = re.compile(r"yoxdur|mövcud deyil|tapılmad|bloklan|qadağan|qeydiyyatsız|olunmayıb|kreditdən", re.I)
 
 
 def _find_chrome():
@@ -4705,6 +4705,9 @@ class GovImeiChecker:
     _APPLY_JS = ("(function(){var b=[].slice.call(document.querySelectorAll('button,a')).filter(function(e){"
                  "return (e.innerText||'').toLocaleLowerCase('az').indexOf('müraciət et')>=0;})[0];"
                  "if(b){b.click();return 1;}return 0;})()")
+    _SIGNIN_JS = ("(function(){var b=[].slice.call(document.querySelectorAll('button,a')).filter(function(e){"
+                  "return (e.innerText||'').toLocaleLowerCase('az').trim()==='daxil olun';})[0];"
+                  "if(b){b.click();return 1;}return 0;})()")
     _HAS_INPUT_JS = ("!![].slice.call(document.querySelectorAll('input[name=\"imei\" i],input[placeholder*=\"imei\" i],"
                      "input[type=number],input[type=tel]')).filter(function(e){return e.offsetParent!==null;})[0]")
     _TEXT_JS = "document.body?document.body.innerText:''"
@@ -4744,6 +4747,28 @@ class GovImeiChecker:
         new = [l.strip() for l in (text or "").splitlines() if l.strip() and l not in old]
         return " · ".join(l[:90] for l in new[:3]) or None
 
+    @staticmethod
+    def _reg_short(text):
+        """Rəsmi cavabı qısa forma salır: Edilib / kreditdən bağlıdır / qeydiyyatsızdır ..."""
+        low = (text or "").lower()
+        if not low:
+            return None
+        parts = []
+        if "kredit" in low:
+            parts.append("kreditdən bağlıdır")
+        if re.search(r"keçməyib|keçməmiş|qeydiyyatsız|qeydiyyatda deyil|qeydiyyata alınmay|qeydiyyatdan keçməyib", low):
+            parts.append("qeydiyyatsızdır")
+        elif "qeydiyyatdan keçib" in low or "qeydiyyata alınıb" in low:
+            parts.append("edilib")
+        if re.search(r"bloklan(?!may)", low):
+            parts.append("bloklanıb")
+        if re.search(r"icazə verilməyib|icazə verilmir", low):
+            parts.append("istifadəyə icazə yoxdur")
+        if not parts:
+            return None
+        out = " · ".join(parts)
+        return out[0].upper() + out[1:]
+
     def _dump_debug(self):
         """Cavab oxunmayanda səhifənin quruluşunu fayla yazır (səhvi düzəltmək üçün)."""
         try:
@@ -4762,9 +4787,9 @@ class GovImeiChecker:
             return None
         low = text.lower()
         if re.search(r"deyil|tapılmad|yoxdur|mövcud olmay", low):
-            return "olunmayıb"
+            return "Olunmayıb"
         if "mövcuddur" in low:
-            return "olunub"
+            return "Olunub"
         return text[:60]
 
     @staticmethod
@@ -4775,31 +4800,39 @@ class GovImeiChecker:
         return " · ".join(out) if out else None
 
     # ---- ictimai API ----
-    def login(self, on_status):
-        """Görünən Chrome-da giriş. Giriş olandan sonra pəncərə SİZ bağlayana qədər açıq qalır
-        (parolu Chrome-a saxlada bilərsiniz); bağlayanda yoxlama davam edir."""
+    def login_and_check(self, imei, on_status):
+        """Görünən Chrome: giriş -> (parolu saxlamaq üçün fasilə) -> həmin pəncərədə qeydiyyat
+        yoxlaması -> bağlanır. Pəncərə girişdən əvvəl bağlansa None qaytarır."""
         if not self.chrome:
             raise RuntimeError("Chrome tapılmadı")
         self._kill()
         self._kill_stale()
         on_status("Chrome açıldı — giriş edin (parolu saxlaya bilərsiniz)")
         self._launch(GOV_LOGIN_URL, True)
-        ok = False
-        end = time.time() + 600
+        self._cmd("Network.enable")
+        saw_auth = False
+        logged = False
         try:
+            end = time.time() + 600
             while time.time() < end and self.proc.poll() is None:
                 time.sleep(1.5)
-                if ok:
-                    continue
                 try:
                     href = self._js("location.href") or ""
                 except Exception:
                     continue
-                if "mygovid.gov.az" in href and "/auth" not in href:
-                    ok = True
-                    self._save_cookies()
-                    on_status("Giriş olundu — parolu saxlayıb Chrome-u bağlayın, yoxlama davam edəcək")
-            return ok
+                if "/auth" in href:
+                    saw_auth = True
+                elif "mygovid.gov.az" in href:
+                    logged = True
+                    break
+            if not logged:
+                return None
+            if saw_auth:      # giriş indicə edilib — parolu saxlamaq üçün vaxt ver
+                for left in range(14, 0, -1):
+                    on_status(f"Giriş olundu — parolu saxlayın ({left} san), sonra yoxlama davam edir")
+                    time.sleep(1)
+            self._save_cookies()
+            return self._reg_flow(imei, on_status, True)
         finally:
             self._kill()
 
@@ -4819,14 +4852,12 @@ class GovImeiChecker:
                 text = self._submit(imei, kw, False)
                 return self._decl_short(self._pick(text, [r"bəyannamə", r"tapılmad"]))
             except _GovCaptcha:
-                return self._decl_short(self._visible_retry(imei, GOV_CUSTOMS_URL, kw,
-                                                            [r"bəyannamə", r"tapılmad"], on_status))
+                return self._visible_retry(imei, GOV_CUSTOMS_URL, kw, [r"bəyannamə", r"tapılmad"], on_status)
         finally:
             self._kill()
 
     def check_reg(self, imei, on_status):
-        """my.gov.az qeydiyyat. -> {'reg': str|None, 'need_login': bool, 'note': str|None}"""
-        res = {"reg": None, "need_login": False}
+        """my.gov.az qeydiyyat (gizli). -> {'reg', 'need_login', 'note'}"""
         if not self.chrome:
             raise RuntimeError("Chrome tapılmadı")
         self._kill()
@@ -4836,39 +4867,53 @@ class GovImeiChecker:
         try:
             self._cmd("Network.enable")
             self._load_cookies()
-            self._goto(GOV_SERVICE_URL)
-            end = time.time() + 25
-            tick = 0
-            while time.time() < end:
-                time.sleep(1.0)
-                href = self._js("location.href") or ""
-                if ("mygovid" in href or "/auth" in href
-                        or "hesaba daxil olun" in (self._js(self._TEXT_JS) or "").lower()):
-                    res["need_login"] = True
-                    return res
-                if self._js(self._HAS_INPUT_JS):
-                    break
-                if tick % 3 == 0:
-                    self._js(self._APPLY_JS)   # "MÜRACİƏT ET" (səhifə hazır olana qədər təkrar)
-                tick += 1
-            else:
-                res["note"] = "my.gov.az formu tapılmadı"
-                return res
-            kw = [r"qeydiyyat", r"bloklan", r"kredit", r"tapılmad", r"uyğun", r"mövcud", r"xəta"]
-            try:
-                text = self._submit(imei, kw, False, loose=True)
-            except _GovCaptcha:
-                text = None
-                res["reg"] = self._visible_retry(imei, GOV_SERVICE_URL, kw, kw, on_status)
-            if text is not None:
-                res["reg"] = self._pick(text, kw) or self._new_lines(text)
-            if not res["reg"]:
-                self._dump_debug()
-                res["note"] = "Cavab oxunmadı — diaqnostika: DB\\gov_debug.txt"
-            self._save_cookies()
-            return res
+            return self._reg_flow(imei, on_status, False)
         finally:
             self._kill()
+
+    def _reg_flow(self, imei, on_status, visible):
+        """Açıq Chrome-da: xidmət səhifəsi -> MÜRACİƏT ET -> İMEI -> cavab."""
+        res = {"reg": None, "need_login": False}
+        on_status("Qeydiyyat yoxlanır…")
+        self._goto(GOV_SERVICE_URL)
+        end = time.time() + 40
+        tick = 0
+        signed = False
+        while time.time() < end:
+            time.sleep(1.0)
+            href = self._js("location.href") or ""
+            if "mygovid.gov.az" in href and "/auth" in href:
+                res["need_login"] = True          # mygov ID giriş səhifəsi — sessiya yoxdur
+                return res
+            if self._js(self._HAS_INPUT_JS):
+                break
+            if (not signed and "my.gov.az" in href and "hesaba daxil olun"
+                    in (self._js(self._TEXT_JS) or "").lower()):
+                signed = True
+                self._js(self._SIGNIN_JS)         # mygov ID sessiyası varsa özü keçir
+                tick = 0
+                continue
+            if tick % 3 == 0:
+                self._js(self._APPLY_JS)   # "MÜRACİƏT ET" (səhifə hazır olana qədər təkrar)
+            tick += 1
+        else:
+            res["note"] = "my.gov.az formu tapılmadı"
+            self._dump_debug()
+            return res
+        kw = [r"qeydiyyat", r"bloklan", r"kredit", r"tapılmad", r"uyğun", r"mövcud", r"xəta"]
+        text = None
+        try:
+            text = self._submit(imei, kw, visible, loose=True)
+        except _GovCaptcha:
+            res["reg"] = self._visible_retry(imei, GOV_SERVICE_URL, kw, kw, on_status)
+        if text is not None:
+            res["reg"] = (self._reg_short(text)
+                          or self._pick(text, kw) or self._new_lines(text))
+        if not res["reg"]:
+            self._dump_debug()
+            res["note"] = "Cavab oxunmadı — diaqnostika: DB/gov_debug.txt"
+        self._save_cookies()
+        return res
 
     def _visible_retry(self, imei, url, kw, pick_kw, on_status):
         on_status("Captcha çıxdı — açılan Chrome pəncərəsində həll edin")
@@ -4880,9 +4925,11 @@ class GovImeiChecker:
         self._launch(url, True)
         self._cmd("Network.enable")
         self._load_cookies()
+        if url == GOV_SERVICE_URL:
+            return self._reg_flow(imei, on_status, True).get("reg")
         self._goto(url)
         text = self._submit(imei, kw, True)
-        return self._pick(text, pick_kw)
+        return self._decl_short(self._pick(text, pick_kw))
 
     def close(self):
         self._kill()
@@ -5515,10 +5562,8 @@ class App:
                 if reg:
                     out = self._gov.check_reg(imei, status)
                     if out.get("need_login"):
-                        if self._gov.login(status):
-                            out = self._gov.check_reg(imei, status)
-                        else:
-                            out = {"reg": None, "note": "my.gov.az girişi tamamlanmadı"}
+                        out = (self._gov.login_and_check(imei, status)
+                               or {"reg": None, "note": "my.gov.az girişi tamamlanmadı"})
                     r["reg"] = out.get("reg")
                     r["note"] = out.get("note")
                 else:
@@ -5814,21 +5859,27 @@ class App:
         return "\n\n".join(self._with_gov(v) for v in self._active.values())
 
     def _with_gov(self, block):
+        """Bəyan/Qeydiyyat sətirləri İMEI sətirlərinin altında."""
         m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", block)
         r = self._gov_res.get(m.group(1)) if m else None
         if not r:
             return block
         def line(label, v):
             v = v or "oxunmadı"
-            return f"{label}: {v}" + (" ⚠" if _GOV_BAD_RE.search(v) else "")
+            return f"{label} : {v}" + (" ⚠" if _GOV_BAD_RE.search(v) else "")
         extra = []
         if "decl" in r:
-            extra.append(line("Bəyan     ", r.get("decl")))
+            extra.append(line("Bəyan", r.get("decl")))
         if "reg" in r:
             extra.append(line("Qeydiyyat", r.get("reg")))
         if r.get("note"):
             extra.append(r["note"])
-        return block + "\nİMEI yoxlama (rəsmi saytlar):\n  " + "\n  ".join(extra)
+        if not extra:
+            return block
+        lines = block.split("\n")
+        idx = [i for i, l in enumerate(lines) if re.match(r"IMEI(?: \d)?\s*:\s*\d{15}", l)]
+        at = (idx[-1] + 1) if idx else len(lines)
+        return "\n".join(lines[:at] + extra + lines[at:])
 
     def _render(self):
         self.text.configure(state="normal")
