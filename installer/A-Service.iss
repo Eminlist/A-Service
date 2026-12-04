@@ -11,6 +11,9 @@ AppId={{6F1B7A52-5C0E-4B8D-9A57-A5E2C1D4B0F3}
 AppName={#AppName}
 AppVersion=1.0
 DefaultDirName={autopf}\{#AppName}
+DisableDirPage=no
+DirExistsWarning=auto
+UsePreviousAppDir=yes
 DefaultGroupName={#AppName}
 OutputDir=..\out
 OutputBaseFilename=Setup
@@ -41,6 +44,10 @@ Source: "{#VendorDir}\platform-tools\*"; DestDir: "{app}\platform-tools"; Flags:
 #ifexist VendorDir + "\drivers\VC_redist.x64.exe"
 Source: "{#VendorDir}\drivers\*"; DestDir: "{app}\drivers"; Flags: ignoreversion recursesubdirs
 #endif
+
+[Dirs]
+; Baza (DB) proqramla eyni qovluqda saxlanır; hər istifadəçi yaza bilsin
+Name: "{app}\DB"; Permissions: users-modify
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
