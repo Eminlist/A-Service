@@ -1,0 +1,11 @@
+build/
+dist/
+__pycache__/
+*.pyc
+*.log
+*.old
+.env
+drivers/
+platform-tools/
+*.exe
+*.msi
