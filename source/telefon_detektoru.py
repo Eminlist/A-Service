@@ -4474,12 +4474,12 @@ class App:
         self.btn_auto.pack(fill="x")
         self._refresh_auto_button()
 
-        # Ayarlar sırası: səs, avto-yeniləmə, dil, tez yoxlama
+        # Ayarlar sırası: səs, avto-yeniləmə
         s_row = tk.Frame(self.full, bg=self.BG)
         s_row.pack(side="bottom", fill="x", padx=6, pady=(0, 3))
         self._setting_btns = {}
         for key, cmd in (("sound", self.toggle_sound), ("autoupdate", self.toggle_autoupdate),
-                         ("lang", self.cycle_lang), ("quick", self.quick_check)):
+                         ):
             b = tk.Button(s_row, command=cmd, font=("Segoe UI", 8), relief="flat", borderwidth=0,
                           highlightthickness=1, highlightbackground=self.LINE, highlightcolor=self.LINE,
                           cursor="hand2", padx=4, pady=5, bg=self.BTN_BG, fg=self.MUT)
@@ -4590,7 +4590,7 @@ class App:
         if view == "full":
             self._cancel_autohide()      # istifadəçi işləyir — açıq qalsın
             self.full.pack(fill="both", expand=True)
-            self._place(self.FULL_W, self._full_height())   # hündürlük məlumata görə
+            self._slide_down(self._full_height())   # yuxarıdan aşağı süzülür
             self._watch_leave()
         elif view == "text":
             w, h = self._draw_outlined_text(self._display_text())
@@ -4602,6 +4602,27 @@ class App:
             self._cancel_autohide()
             self.mini.pack(fill="both", expand=True)
             self._place(self.MINI_W, self.MINI_H)
+
+    def _slide_down(self, target, steps=8, delay=14):
+        """Pəncərə yuxarıdan aşağı doğru süzülərək açılır (hündürlük artır)."""
+        if getattr(self, "_slide_job", None):
+            try:
+                self.root.after_cancel(self._slide_job)
+            except Exception:
+                pass
+        start = 26
+        if target <= start:
+            self._place(self.FULL_W, target)
+            return
+
+        def step(i):
+            h = start + (target - start) * i // steps
+            self._place(self.FULL_W, h)
+            if i < steps:
+                self._slide_job = self.root.after(delay, step, i + 1)
+            else:
+                self._slide_job = None
+        step(0)
 
     def _schedule_autohide(self):
         self._cancel_autohide()
@@ -4738,12 +4759,9 @@ class App:
     def _refresh_setting_buttons(self):
         st = settings()
         txt = {"sound": "Səs: " + ("AÇIQ" if st["sound"] else "BAĞLI"),
-               "autoupdate": "Avto-baza: " + ("AÇIQ" if st["autoupdate"] else "BAĞLI"),
-               "lang": "Dil: " + st["lang"].upper(),
-               "quick": "Tez yoxlama"}
+               "autoupdate": "Avto-baza: " + ("AÇIQ" if st["autoupdate"] else "BAĞLI")}
         for k, b in self._setting_btns.items():
-            on = k == "quick" or (k in ("sound", "autoupdate") and st[k]) or k == "lang"
-            b.config(text=txt[k], fg=self.ACCENT if on else self.MUT)
+            b.config(text=txt[k], fg=self.ACCENT if st[k] else self.MUT)
 
     def toggle_sound(self):
         settings()["sound"] = not settings()["sound"]
@@ -4754,28 +4772,6 @@ class App:
         settings()["autoupdate"] = not settings()["autoupdate"]
         save_settings()
         self._refresh_setting_buttons()
-
-    def cycle_lang(self):
-        order = ["az", "ru", "en"]
-        cur = settings().get("lang", "az")
-        settings()["lang"] = order[(order.index(cur) + 1) % 3] if cur in order else "az"
-        save_settings()
-        self._refresh_setting_buttons()
-        self.status_var.set("Dil dəyişdi — məlumat telefon yenidən oxunanda yenilənir")
-
-    def quick_check(self):
-        """Böyük yazıda yalnız vacib sətirlər: model, IMEI, kilid/Find My, root, bootloader."""
-        keys = ("Model", "Модель", "IMEI", "Find My", "FRP", "KG", "RMM", "Operator kilidi",
-                "Root", "Bootloader", "Batareya", "Battery", "Батарея", "Casus", "Spyware")
-        lines = [l for l in self._display_text().splitlines() if l.split(" : ")[0].strip() in keys]
-        win = tk.Toplevel(self.root)
-        win.title("Tez yoxlama")
-        win.attributes("-topmost", True)
-        win.configure(bg=self.BG)
-        tk.Label(win, text="\n".join(lines) if lines else "Telefon qoşulmayıb", bg=self.BG, fg=self.INFO_FG,
-                 font=("Segoe UI", 14, "bold"), justify="left", padx=24, pady=18).pack()
-        win.bind("<Escape>", lambda e: win.destroy())
-        win.after(30000, win.destroy)
 
     def toggle_full(self):
         """Qlobal qısayol (Ctrl+Alt+A): pəncərəni aç/bağla."""
