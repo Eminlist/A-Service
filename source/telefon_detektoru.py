@@ -687,6 +687,9 @@ def format_phone_block(group: str, usb_model=None, info=None, usb_mode="MTP") ->
     if not info.get("mode"):
         info["mode"] = usb_mode or "MTP"   # MTP, ya da "USB" (MIDI/şarj/PTP)
 
+    if (info.get("mode") in ("MTP", "USB") and not info.get("imei") and not info.get("hint")
+            and group not in ("Apple", "Samsung")):
+        info["hint"] = "IMEI/ətraflı məlumat üçün ADB (USB debugging) lazımdır, ya da telefonda *#06# yığın"
     lines = []
     for key, label in PHONE_FIELDS:
         value = info.get(key)
@@ -836,7 +839,7 @@ def history_load() -> list:
 
 def _is_bad(line: str) -> bool:
     """Xəbərdarlıq sətirləri (⚠) və köhnə yamaq qırmızı göstərilir."""
-    return "⚠" in line or "köhnədir" in line
+    return "⚠" in line or "köhnədir" in line or "❌" in line or "✍" in line
 
 
 # Vurğu rəngləri: ad, tünd temada rəng, açıq temada rəng
@@ -2219,6 +2222,13 @@ def _split_sections(text: str) -> dict:
     return {parts[i]: parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
 
 
+def _parcel_imei(text):
+    """'service call iphonesubinfo' Parcel cavabından 15 rəqəmli IMEI çıxarır."""
+    digits = "".join(re.findall(r"'([^']*)'", text or "")).replace(".", "")
+    m = re.search(r"\d{15}", digits)
+    return m.group(0) if m else None
+
+
 def _sim_line(state, oper):
     """'LOADED,LOADED' + 'BAKCELL,Nar' -> 'Bakcell · Nar' (təkrarsız, texniki sözsüz)."""
     sts = [x.strip().upper() for x in (state or "").split(",") if x.strip()]
@@ -2261,6 +2271,13 @@ def adb_extras(serial, props):
            "echo @@UP; cat /proc/uptime 2>/dev/null; "
            "echo @@MEM; grep MemTotal /proc/meminfo 2>/dev/null; "
            "echo @@FEAT; pm list features 2>/dev/null; "
+           "echo @@SENS; dumpsys sensorservice 2>/dev/null | grep -E '^0x[0-9a-fA-F]+\\)' | head -80; "
+           "echo @@IB; service call iphonesubinfo 4 i32 0 s16 com.android.shell 2>/dev/null; "
+           "echo @@IC; service call iphonesubinfo 4 i32 1 s16 com.android.shell 2>/dev/null; "
+           "echo @@IE; service call iphonesubinfo 3 i32 0 s16 com.android.shell 2>/dev/null; "
+           "echo @@IF; service call iphonesubinfo 3 i32 1 s16 com.android.shell 2>/dev/null; "
+           "echo @@IA; service call iphonesubinfo 1 s16 com.android.shell 2>/dev/null; "
+           "echo @@ID; service call iphonesubinfo 1 2>/dev/null; "
            "echo @@PKG; pm list packages 2>/dev/null")
     try:
         out = subprocess.run([ADB_EXE, "-s", serial, "shell", cmd], capture_output=True, text=True,
@@ -2274,17 +2291,22 @@ def adb_extras(serial, props):
     props = props or {}
 
     # --- batareya + canlı şarj ---
-    kv = {k.strip().lower(): v.strip() for k, v in re.findall(r"^\s*([A-Za-z ]+):\s*(.+)$", sec.get("BAT", ""), re.M)}
+    kv = {}
+    for k, v in re.findall(r"^\s*([A-Za-z ]+):\s*(.+)$", sec.get("BAT", ""), re.M):
+        kv.setdefault(k.strip().lower(), v.strip())     # ilk dəyər (sonrakı bölmələr üstündən yazmasın)
     bits = []
     if kv.get("level", "").isdigit():
-        bits.append(f"{kv['level']}%")
+        lvl_pct = int(kv["level"])
+        if kv.get("scale", "").isdigit() and int(kv["scale"]) not in (0, 100):
+            lvl_pct = round(lvl_pct * 100 / int(kv["scale"]))
+        bits.append(f"{lvl_pct}%")
     if kv.get("temperature", "").lstrip("-").isdigit():
         t_c = int(kv["temperature"]) / 10
         bits.append(f"{t_c:.1f} °C" + (" ⚠ isti" if t_c >= 45 else ""))
     full, des = sec.get("FULL", ""), sec.get("DES", "")
-    if full.isdigit() and des.isdigit() and int(des) > 0:
+    if full.isdigit() and des.isdigit() and 0 < int(full) < int(des):   # full==design: nominal dəyər, sağlamlıq deyil
         bits.append(f"sağlamlıq {min(100, round(int(full) * 100 / int(des)))}%")
-    if sec.get("CYC", "").isdigit():
+    if sec.get("CYC", "").isdigit() and 0 < int(sec["CYC"]) <= 3000:    # daha böyük say etibarsızdır
         bits.append(f"{sec['CYC']} dövr")
     if kv.get("health") in _BATT_HEALTH and kv["health"] != "2":
         bits.append(_BATT_HEALTH[kv["health"]])
@@ -2360,6 +2382,16 @@ def adb_extras(serial, props):
         v = props.get(key)
         if v and re.fullmatch(r"\d{15}", v) and v not in imeis:
             imeis.append(v)
+    for key in ("IB", "IC", "IE", "IF", "IA", "ID"):          # Android 13+ üçün service call yolları
+        v = _parcel_imei(sec.get(key))
+        if v and v not in imeis:
+            imeis.append(v)
+    for v in props.values():                       # istənilən prop-da Luhn-uyğun 15 rəqəm
+        for c in re.findall(r"(?<!\d)\d{15}(?!\d)", v):
+            if _luhn_ok(c) and c not in imeis:
+                imeis.append(c)
+    if not imeis:
+        r["imei"] = "oxunmadı — telefonda *#06# yığın (Android ADB-yə icazə vermir)"
     if imeis:
         r["imei"] = imeis[0]
         if not _luhn_ok(imeis[0]):
@@ -2378,8 +2410,16 @@ def adb_extras(serial, props):
         need = {"accelerometer": "akselerometr", "gyroscope": "giroskop",
                 "proximity": "yaxınlıq", "light": "işıq", "compass": "kompas"}
         missing = [az for en, az in need.items() if f"android.hardware.sensor.{en}" not in feats]
-        r["sensors"] = ("hamısı var (akselerometr, giroskop, yaxınlıq, işıq, kompas)" if not missing
-                        else "çatışmır ⚠: " + ", ".join(missing))
+        sens = []
+        for line in sec.get("SENS", "").splitlines():
+            m = re.match(r"^0x[0-9a-fA-F]+\)\s*([^|]+)\|", line)
+            if m:
+                name = re.sub(r"\s*(non-?wake-?up|wake-?up)\s*$", "", m.group(1).strip(), flags=re.I).strip()
+                if name and name not in sens:
+                    sens.append(name)
+        detail = "; ".join(sens[:40]) if sens else "akselerometr; giroskop; yaxınlıq; işıq; kompas"
+        r["sensors"] = (f"hamısı var ({detail})" if not missing
+                        else f"çatışmır ⚠: {', '.join(missing)} ({detail})")
 
     # --- şübhəli (casus) proqramlar ---
     pk = [p[8:] for p in sec.get("PKG", "").splitlines() if p.startswith("package:")]
@@ -3385,8 +3425,7 @@ def format_samsung_block(info: dict) -> str:
     model_line = f"Model : {model} (Samsung {short})" if short else f"Model : {model}"
 
     csc = info.get("csc") or ""
-    country = CSC_COUNTRIES.get(csc)
-    csc_line = f"CSC : {csc} ({country})" if csc and country else f"CSC : {csc}"
+    csc_line = f"CSC : {csc}"          # yalnız oxunan kod; ölkə təxmin edilmir
 
     android = info.get("android")
     patch = info.get("patch")
@@ -3397,11 +3436,8 @@ def format_samsung_block(info: dict) -> str:
         patch = patch or adb.get("patch")
         extras = adb.get("extras") or {}
     # Hələ də yoxdursa, firmware kodundan il-ayı hesabla
-    if not patch:
-        patch = samsung_patch_from_ap(model, info.get("ap"))
-
     bit = samsung_bit(model, info.get("ap")) or ""
-    imei = info.get("imei")
+    imei = info.get("imei") or extras.get("imei")
 
     sn = info.get("sn")
     ap = info.get("ap")
@@ -3410,7 +3446,7 @@ def format_samsung_block(info: dict) -> str:
     if csc:
         region = csc_line
     elif info.get("csc_region"):
-        region = f"Region : {csc_region_name(info['csc_region'])}"
+        region = f"Region kodu : {info['csc_region']}"
     else:
         region = None
     lock = info.get("lock")
@@ -3422,6 +3458,7 @@ def format_samsung_block(info: dict) -> str:
     lines = [
         model_line,
         f"IMEI : {imei}" if imei else None,
+        f"IMEI 2 : {extras.get('imei2')}" if extras.get("imei2") else None,
         f"Android version : {android}" if android else None,
         f"Bit : {bit}" if bit else None,
         f"Security patch level : {patch_with_age(patch)}" if patch else None,
@@ -3437,7 +3474,6 @@ def format_samsung_block(info: dict) -> str:
         f"RMM : {info.get('rmm')}" if info.get("rmm") else None,
         f"FRP : {info.get('frp')}" if info.get("frp") else None,
         # ADB açıqdırsa əlavə məlumat
-        f"IMEI 2 : {extras.get('imei2')}" if extras.get("imei2") else None,
         f"SIM : {extras.get('sim')}" if extras.get("sim") else None,
         f"Wi-Fi MAC : {extras.get('wifi_mac')}" if extras.get("wifi_mac") else None,
         f"BT MAC : {extras.get('bt_mac')}" if extras.get("bt_mac") else None,
@@ -4471,6 +4507,30 @@ GOV_CUSTOMS_URL = "https://e.customs.gov.az/cabinet/check-imei"
 _GOV_BAD_RE = re.compile(r"yoxdur|mövcud deyil|tapılmad|bloklan|qadağan|qeydiyyatsız|olunmayıb|kreditdən", re.I)
 
 
+def _modal_text(text):
+    """Cavab pəncərəsinin mətni: 'Məlumat' ... 'Bağla' arası."""
+    m = re.search(r"Məlumat\s*\n(.*?)\n\s*Bağla", text or "", re.S)
+    return " ".join(m.group(1).split()) if m else None
+
+
+def _reg_parse(modal):
+    """Rəsmi cavab -> (status, etiket). status: ok | unreg | credit | None (tanınmadı)."""
+    t = " ".join((modal or "").split())
+    low = t.lower()
+    if not low:
+        return None, None
+    m = re.search(r"cihaz\s+(.+?)\s+(?:tərəfindən müvəqqəti istifadəyə verilib|şirkətinin mülkiyyətindədir)", t, re.I)
+    if m or "kredit" in low or "müvəqqəti istifadəyə" in low:
+        firm = m.group(1).strip() if m else None
+        return "credit", f"Kredit -{firm}" if firm else "Kredit"
+    if re.search(r"keçirilməyib|keçməyib|qeydiyyatsız", low):
+        r = re.search(r"rüsum\w*:?\s*([\d.,]+)\s*AZN", t, re.I)
+        return "unreg", f"Qeydiyyatsız -{r.group(1)} AZN" if r else "Qeydiyyatsız"
+    if "qeydiyyatdan keçib" in low:
+        return "ok", "Qeydiyyatlıdır"
+    return None, None
+
+
 def _find_chrome():
     for base in (os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"),
                  os.environ.get("LOCALAPPDATA")):
@@ -4727,7 +4787,7 @@ class GovImeiChecker:
         self._before = before
         time.sleep(0.5)
         self._js(self._CLICK_JS)
-        limit = 240 if visible else 25   # captcha görünən pəncərədə insan üçün vaxt
+        limit = 240 if visible else 30   # captcha görünən pəncərədə insan üçün vaxt
         end = time.time() + limit
         while time.time() < end:
             time.sleep(1.0)
@@ -4741,33 +4801,6 @@ class GovImeiChecker:
             if not visible and self._js(self._CAPTCHA_JS):
                 raise _GovCaptcha()
         return None
-
-    def _new_lines(self, text):
-        old = set((getattr(self, "_before", "") or "").splitlines())
-        new = [l.strip() for l in (text or "").splitlines() if l.strip() and l not in old]
-        return " · ".join(l[:90] for l in new[:3]) or None
-
-    @staticmethod
-    def _reg_short(text):
-        """Rəsmi cavabı qısa forma salır: Edilib / kreditdən bağlıdır / qeydiyyatsızdır ..."""
-        low = (text or "").lower()
-        if not low:
-            return None
-        parts = []
-        if "kredit" in low:
-            parts.append("kreditdən bağlıdır")
-        if re.search(r"keçməyib|keçməmiş|qeydiyyatsız|qeydiyyatda deyil|qeydiyyata alınmay|qeydiyyatdan keçməyib", low):
-            parts.append("qeydiyyatsızdır")
-        elif "qeydiyyatdan keçib" in low or "qeydiyyata alınıb" in low:
-            parts.append("edilib")
-        if re.search(r"bloklan(?!may)", low):
-            parts.append("bloklanıb")
-        if re.search(r"icazə verilməyib|icazə verilmir", low):
-            parts.append("istifadəyə icazə yoxdur")
-        if not parts:
-            return None
-        out = " · ".join(parts)
-        return out[0].upper() + out[1:]
 
     def _dump_debug(self):
         """Cavab oxunmayanda səhifənin quruluşunu fayla yazır (səhvi düzəltmək üçün)."""
@@ -4800,7 +4833,7 @@ class GovImeiChecker:
         return " · ".join(out) if out else None
 
     # ---- ictimai API ----
-    def login_and_check(self, imei, on_status):
+    def login_and_check(self, imeis, on_status):
         """Görünən Chrome: giriş -> (parolu saxlamaq üçün fasilə) -> həmin pəncərədə qeydiyyat
         yoxlaması -> bağlanır. Pəncərə girişdən əvvəl bağlansa None qaytarır."""
         if not self.chrome:
@@ -4832,7 +4865,7 @@ class GovImeiChecker:
                     on_status(f"Giriş olundu — parolu saxlayın ({left} san), sonra yoxlama davam edir")
                     time.sleep(1)
             self._save_cookies()
-            return self._reg_flow(imei, on_status, True)
+            return self._reg_all(imeis, on_status, True)
         finally:
             self._kill()
 
@@ -4856,25 +4889,36 @@ class GovImeiChecker:
         finally:
             self._kill()
 
-    def check_reg(self, imei, on_status):
-        """my.gov.az qeydiyyat (gizli). -> {'reg', 'need_login', 'note'}"""
+    def check_reg(self, imeis, on_status):
+        """my.gov.az qeydiyyat (gizli). -> {'regs': {imei: {...}|None}, 'need_login', 'note'}"""
         if not self.chrome:
             raise RuntimeError("Chrome tapılmadı")
         self._kill()
         self._kill_stale()
-        on_status("Qeydiyyat yoxlanır…")
         self._launch(GOV_SERVICE_URL, False)
         try:
             self._cmd("Network.enable")
             self._load_cookies()
-            return self._reg_flow(imei, on_status, False)
+            return self._reg_all(imeis, on_status, False)
         finally:
             self._kill()
 
+    def _reg_all(self, imeis, on_status, visible):
+        out = {"regs": {}, "need_login": False, "note": None}
+        for i, imei in enumerate(imeis, 1):
+            on_status(f"Qeydiyyat yoxlanır ({i}/{len(imeis)})…")
+            r = self._reg_flow(imei, on_status, visible)
+            if r.get("need_login"):
+                out["need_login"] = True
+                return out
+            out["regs"][imei] = r.get("reg")
+            if r.get("note"):
+                out["note"] = r["note"]
+        return out
+
     def _reg_flow(self, imei, on_status, visible):
-        """Açıq Chrome-da: xidmət səhifəsi -> MÜRACİƏT ET -> İMEI -> cavab."""
+        """Açıq Chrome-da bir IMEI: xidmət səhifəsi -> (DAXİL OLUN) -> MÜRACİƏT ET -> IMEI -> cavab."""
         res = {"reg": None, "need_login": False}
-        on_status("Qeydiyyat yoxlanır…")
         self._goto(GOV_SERVICE_URL)
         end = time.time() + 40
         tick = 0
@@ -4900,18 +4944,22 @@ class GovImeiChecker:
             res["note"] = "my.gov.az formu tapılmadı"
             self._dump_debug()
             return res
-        kw = [r"qeydiyyat", r"bloklan", r"kredit", r"tapılmad", r"uyğun", r"mövcud", r"xəta"]
+        kw = [r"Məlumat\s*\n[\s\S]*?Bağla"]     # yalnız hazır cavab pəncərəsi ("Yoxlanılır..." yox)
         text = None
         try:
-            text = self._submit(imei, kw, visible, loose=True)
+            text = self._submit(imei, kw, visible)
         except _GovCaptcha:
-            res["reg"] = self._visible_retry(imei, GOV_SERVICE_URL, kw, kw, on_status)
-        if text is not None:
-            res["reg"] = (self._reg_short(text)
-                          or self._pick(text, kw) or self._new_lines(text))
-        if not res["reg"]:
-            self._dump_debug()
+            return {"reg": self._visible_retry(imei, GOV_SERVICE_URL, kw, kw, on_status),
+                    "need_login": False}
+        modal = _modal_text(text)
+        if modal:
+            st, label = _reg_parse(modal)
+            res["reg"] = {"status": st, "label": label, "raw": modal}
+            if not st:
+                res["note"] = "Cavab tanınmadı: " + modal[:120]
+        else:
             res["note"] = "Cavab oxunmadı — diaqnostika: DB/gov_debug.txt"
+            self._dump_debug()
         self._save_cookies()
         return res
 
@@ -5108,6 +5156,10 @@ class App:
         )
         self.text.pack(side="left", fill="both", expand=True)
         self.text.tag_configure("bad", foreground=self.BAD)
+        self.text.tag_configure("sens", underline=True)
+        self.text.tag_bind("sens", "<Button-1>", lambda e: self._toggle_sensors())
+        self.text.tag_bind("sens", "<Enter>", lambda e: self.text.config(cursor="hand2"))
+        self.text.tag_bind("sens", "<Leave>", lambda e: self.text.config(cursor=""))
 
         # Mətni siçanla kopyalamaq: sürüşdürüb seç → sağ klik "Kopyala"
         # (və ya Ctrl+C); "Hamısını kopyala" bütün bloku götürür
@@ -5126,6 +5178,7 @@ class App:
         self._gov_res = {}      # imei -> {'decl','reg','note'}
         self._gov_busy = False
         self._gov_prompted = False
+        self._sensors_open = False
         self._gov_tried = set()
         self._render()
 
@@ -5537,17 +5590,17 @@ class App:
         m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", text or "")
         if m and m.group(1) not in self._gov_tried:
             self._gov_tried.add(m.group(1))
-            self._gov_run(m.group(1), reg=False, manual=False)
+            self._gov_run([m.group(1)], reg=False, manual=False)
 
     def check_imei(self):
-        """Qeydiyyat: yalnız düyməyə basanda."""
-        m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", self._display_text())
-        if not m:
+        """Qeydiyyat: yalnız düyməyə basanda (IMEI 1 və IMEI 2 ayrıca)."""
+        imeis = list(dict.fromkeys(re.findall(r"IMEI(?: \d)?\s*:\s*(\d{15})", self._display_text())))
+        if not imeis:
             self.status_var.set("IMEI tapılmadı — telefon oxunmayıb")
             return
-        self._gov_run(m.group(1), reg=True, manual=True)
+        self._gov_run(imeis, reg=True, manual=True)
 
-    def _gov_run(self, imei, reg, manual):
+    def _gov_run(self, imeis, reg, manual):
         if self._gov_busy:
             if manual:
                 self.status_var.set("İMEI yoxlaması artıq gedir…")
@@ -5557,19 +5610,22 @@ class App:
         status = lambda t: ui(lambda: self.status_var.set(t))
 
         def work():
-            r = self._gov_res.setdefault(imei, {})
             try:
                 if reg:
-                    out = self._gov.check_reg(imei, status)
+                    out = self._gov.check_reg(imeis, status)
                     if out.get("need_login"):
-                        out = (self._gov.login_and_check(imei, status)
-                               or {"reg": None, "note": "my.gov.az girişi tamamlanmadı"})
-                    r["reg"] = out.get("reg")
-                    r["note"] = out.get("note")
+                        out = (self._gov.login_and_check(imeis, status)
+                               or {"regs": {}, "note": "my.gov.az girişi tamamlanmadı"})
+                    for im in imeis:
+                        r = self._gov_res.setdefault(im, {})
+                        r["reg_done"] = True
+                        r["reg"] = out.get("regs", {}).get(im)
+                        r["note"] = out.get("note")
                 else:
-                    r["decl"] = self._gov.check_decl(imei, status)
+                    self._gov_res.setdefault(imeis[0], {})["decl"] = self._gov.check_decl(imeis[0], status)
             except Exception as e:
-                r["note"] = f"Yoxlama alınmadı: {e}"
+                for im in imeis:
+                    self._gov_res.setdefault(im, {})["note"] = f"Yoxlama alınmadı: {e}"
             finally:
                 self._gov_busy = False
                 ui(self._gov_done)
@@ -5856,39 +5912,69 @@ class App:
         # bloklar arasında boş sətir — bir neçə telefon qarışmasın
         if not self._active:
             return self.EMPTY_MSG
-        return "\n\n".join(self._with_gov(v) for v in self._active.values())
+        return "\n\n".join(self._with_gov(self._fold_sensors(v)) for v in self._active.values())
 
     def _with_gov(self, block):
-        """Bəyan/Qeydiyyat sətirləri İMEI sətirlərinin altında."""
-        m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", block)
-        r = self._gov_res.get(m.group(1)) if m else None
-        if not r:
-            return block
-        def line(label, v):
-            v = v or "oxunmadı"
-            return f"{label} : {v}" + (" ⚠" if _GOV_BAD_RE.search(v) else "")
-        extra = []
-        if "decl" in r:
-            extra.append(line("Bəyan", r.get("decl")))
-        if "reg" in r:
-            extra.append(line("Qeydiyyat", r.get("reg")))
-        if r.get("note"):
-            extra.append(r["note"])
-        if not extra:
-            return block
+        """IMEI sətirlərinə nəticə işarəsi, altlarına Bəyan/Qeydiyyat sətirləri."""
         lines = block.split("\n")
-        idx = [i for i, l in enumerate(lines) if re.match(r"IMEI(?: \d)?\s*:\s*\d{15}", l)]
-        at = (idx[-1] + 1) if idx else len(lines)
-        return "\n".join(lines[:at] + extra + lines[at:])
+        first, last, done = None, -1, []
+        for i, l in enumerate(lines):
+            m = re.match(r"^(IMEI(?: \d)?) : (\d{15})\s*$", l)
+            if not m:
+                continue
+            last = i
+            r = self._gov_res.get(m.group(2)) or {}
+            if first is None:
+                first = r
+            reg = r.get("reg")
+            if reg and reg.get("label"):
+                icon = {"ok": "✅", "unreg": "❌", "credit": "✍️"}.get(reg.get("status"), "❔")
+                lines[i] = f"{l.rstrip()} {icon}({reg['label']})"
+            if r.get("reg_done"):
+                done.append(r)
+        if first is None:
+            return block
+        extra = []
+        if "decl" in first:
+            dv = first.get("decl")
+            icon = "✅" if dv == "Olunub" else ("❌" if dv == "Olunmayıb" else "❔")
+            extra.append(f"Bəyan : {icon} {dv or 'oxunmadı'}")
+        if done:
+            ok = all((r.get("reg") or {}).get("status") for r in done)
+            extra.append("Qeydiyyat : " + ("✅ Yoxlanıldı" if ok else "❔ oxunmadı"))
+        notes = [r.get("note") for r in (done or [first]) if r.get("note")]
+        extra += list(dict.fromkeys(notes))
+        return "\n".join(lines[:last + 1] + extra + lines[last + 1:])
+
+    def _fold_sensors(self, block):
+        """'Sensor : hamısı var (a; b; c)' -> 'Sensor : hamısı var ▾'; basanda siyahı açılır."""
+        out = []
+        for l in block.split("\n"):
+            m = re.match(r"^(Sensor : .*?) \((.+)\)$", l)
+            if not m:
+                out.append(l)
+            elif self._sensors_open:
+                out.append(m.group(1) + " ▴")
+                out += ["   • " + x.strip() for x in m.group(2).split(";")]
+            else:
+                out.append(m.group(1) + " ▾")
+        return "\n".join(out)
+
+    def _toggle_sensors(self):
+        self._sensors_open = not self._sensors_open
+        self._render()
 
     def _render(self):
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", self._display_text() + "\n")
         self.text.tag_remove("bad", "1.0", "end")
+        self.text.tag_remove("sens", "1.0", "end")
         for i, line in enumerate(self._display_text().split("\n"), 1):
             if _is_bad(line):
                 self.text.tag_add("bad", f"{i}.0", f"{i}.end")
+            if line.startswith("Sensor :") and line.rstrip().endswith(("▾", "▴")):
+                self.text.tag_add("sens", f"{i}.0", f"{i}.end")
         self.text.configure(state="disabled")
         # Tam pəncərə açıqdırsa məlumat dəyişəndə hündürlüyü də yenilə
         if getattr(self, "view", None) == "full" and hasattr(self, "_right"):
