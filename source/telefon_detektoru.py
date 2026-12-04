@@ -4492,6 +4492,7 @@ class App:
         self.view = "full"
         self._busy = False
         self._leave_job = None
+        self._hold_until = 0.0     # yeni telefon qoşulanda pəncərə bu vaxta qədər açıq qalır
         self._autohide_job = None
         self.AUTOHIDE_MS = 10000   # məlumat 10 saniyə göründükdən sonra nişana yığışır
 
@@ -4688,8 +4689,8 @@ class App:
         return max(120, min(h, self.root.winfo_screenheight() - self._top - 40))
 
     def _idle_view(self):
-        """Siçan üstündə deyilkən: telefon varsa yazı, yoxdursa nişan."""
-        return "text" if self._active else "mini"
+        """Siçan üstündə deyilkən həmişə kiçik A-SERVICE nişanı (yazı qutusu ləğv edildi)."""
+        return "mini"
 
     def _show(self, view):
         if view == "text" and not self._active:
@@ -4803,10 +4804,14 @@ class App:
         disp = self._display_text()
         # Yalnız artıq EYNİ mətni göstərərkən təkrar açma (5s taymeri sıfırlanmasın).
         # Nişana yığışmış (mini) olanda isə yeni hadisə gələndə yenidən göstər.
-        if self.view == "text" and disp == getattr(self, "_shown_text", None):
+        if disp == getattr(self, "_shown_text", None):
             return
         self._shown_text = disp
-        self._show(self._idle_view())
+        if self._active:     # yeni məlumat: tam pəncərə 10 saniyə açıq qalır, sonra nişana yığışır
+            self._hold_until = time.time() + self.AUTOHIDE_MS / 1000
+            self._show("full")
+        else:
+            self._show("mini")
 
     def _watch_leave(self):
         """Tam pəncərə açıq ikən siçan çıxdımı — yoxla (D: əməliyyatı
@@ -4814,7 +4819,10 @@ class App:
         if self._leave_job:
             self.root.after_cancel(self._leave_job)
         self._leave_job = None
-        if self.view == "full" and not self._mouse_inside() and not self._busy:
+        win = getattr(self, "win_set", None)
+        settings_open = win is not None and win.winfo_exists()   # ayarlar açıqkən yığışma
+        if (self.view == "full" and not self._mouse_inside() and not self._busy
+                and not settings_open and time.time() >= self._hold_until):
             self._show(self._idle_view())
             return
         self._leave_job = self.root.after(400, self._watch_leave)
