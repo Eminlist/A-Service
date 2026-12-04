@@ -601,10 +601,10 @@ PHONE_FIELDS = [
     ("charge", "Şarj"),
     ("usb_hint", "USB ipucu"),
     ("storage", "Yaddaş"),
+    ("region", "Region/Model №"),
     ("ram", "RAM"),
     ("uptime", "İşləmə müddəti"),
     ("imei_warn", "IMEI yoxlaması"),
-    ("sn_info", "SN tarixi"),
     ("activation", "Aktivləşmə"),
     ("root", "Root"),
     ("sensors", "Sensor"),
@@ -1645,6 +1645,64 @@ def _ld_recv(sock):
     return plistlib.loads(_recv_exact(sock, n))
 
 
+def _iphone_battery_diag(device_id, lock_sock, rec, getval=None):
+    """diagnostics_relay → IOPMPowerSource: dövr, dizayn və real tutum.
+    Qaytarır {"cycles": int, "health": int(%)} (olan hissələr) və ya {}."""
+    import ssl
+    _ld_send(lock_sock, {"Label": "TelefonDetektoru", "Request": "StartService",
+                         "Service": "com.apple.mobile.diagnostics_relay"})
+    r = _ld_recv(lock_sock)
+    if not r.get("Port"):
+        return {}
+    s2 = socket.create_connection(USBMUXD_ADDR, timeout=8)
+    cert_path = None
+    try:
+        rr = _usbmux_request(s2, {"MessageType": "Connect", "DeviceID": device_id,
+                                  "PortNumber": socket.htons(r["Port"]),
+                                  "ClientVersionString": "td", "ProgName": "TelefonDetektoru"})
+        if rr.get("Number") != 0:
+            return {}
+        c = s2
+        if r.get("EnableServiceSSL"):
+            fd, cert_path = tempfile.mkstemp(suffix=".pem")
+            with os.fdopen(fd, "wb") as f:
+                f.write(rec["HostCertificate"] + b"\n" + rec["HostPrivateKey"])
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            try:
+                ctx.set_ciphers("DEFAULT@SECLEVEL=0")
+            except Exception:
+                pass
+            ctx.load_cert_chain(cert_path)
+            c = ctx.wrap_socket(s2, server_side=False)
+        _ld_send(c, {"Request": "IORegistry", "EntryClass": "IOPMPowerSource"})
+        resp = _ld_recv(c)
+        d = (resp.get("Diagnostics") or {}).get("IORegistry") if isinstance(resp.get("Diagnostics"), dict) else None
+        if not isinstance(d, dict):
+            return {}
+        out = {}
+        cyc = d.get("CycleCount")
+        if isinstance(cyc, int) and 0 < cyc < 5000:
+            out["cycles"] = cyc
+        design = d.get("DesignCapacity")
+        raw = d.get("AppleRawMaxCapacity") or d.get("NominalChargeCapacity")
+        if isinstance(design, int) and isinstance(raw, int) and design > 500 and 0 < raw <= design * 1.1:
+            out["health"] = min(100, round(raw * 100 / design))
+            out["mah"] = f"{raw}/{design} mAh"
+        return out
+    finally:
+        try:
+            s2.close()
+        except Exception:
+            pass
+        if cert_path:
+            try:
+                os.unlink(cert_path)
+            except Exception:
+                pass
+
+
 def iphone_trusted_info(device_id, udid):
     """Telefon 'Trust' edilibsə, cütləşmə qeydi ilə SSL lockdown sessiyası qurub
     yalnız etibarlı sessiyada gələn dəyərləri oxuyur: Find My (com.apple.fmip/
@@ -1708,8 +1766,14 @@ def iphone_trusted_info(device_id, udid):
             extra["activation"] = getval(key="ActivationState")
             extra["battery_level"] = getval(domain="com.apple.mobile.battery", key="BatteryCurrentCapacity")
             extra["battery_charging"] = getval(domain="com.apple.mobile.battery", key="BatteryIsCharging")
+            extra["disk_total"] = getval(domain="com.apple.disk_usage", key="TotalDiskCapacity")
+            extra["disk_free"] = getval(domain="com.apple.disk_usage", key="TotalDataAvailable")
         except Exception as e:
             log_error("iphone_extra", e)
+        try:   # pil sağlamlığı və dövr sayı (diagnostics_relay, yalnız oxuma)
+            extra.update(_iphone_battery_diag(device_id, sock, rec, getval=None) or {})
+        except Exception as e:
+            log_error("iphone_batt_diag", e)
         return {
             "extra": extra,
             "find_my": fm if isinstance(fm, bool) else None,
@@ -2169,6 +2233,7 @@ def iphone_block_info(v: dict) -> dict:
         "baseband": v.get("BasebandVersion"),
         "ecid": f"{ecid:X}" if isinstance(ecid, int) else None,
         "mode": "Normal",
+        "region": (f"{v.get('ModelNumber', '')}{v.get('RegionInfo', '')}" or None),
     }
 
 
@@ -4403,6 +4468,8 @@ class IPhoneWatcher(threading.Thread):
         self._group = {}      # DeviceID → blok qrupu ("Apple", "Apple 2", ...)
         self._retry = {}      # DeviceID → (cəhd sayı, növbəti cəhd vaxtı)
         self._info = {}       # DeviceID → son göstərilən məlumat
+        self._trusted = set() # Trust məlumatı alınmış cihazlar
+        self._tnext = {}      # DeviceID → növbəti Trust cəhdi
 
     def _group_for(self, dev):
         """Birinci cihaz "Apple" (USB bloku ilə birləşir), qalanları "Apple 2"..."""
@@ -4431,6 +4498,8 @@ class IPhoneWatcher(threading.Thread):
         for dev in self._known - current:
             group = self._group.pop(dev, "Apple")
             self._info.pop(dev, None)
+            self._trusted.discard(dev)
+            self._tnext.pop(dev, None)
             phone_drop(self.on_detect, self.on_remove, group, info=True)
             # Birinci iPhone ("Apple" — USB bloku ilə birləşən) çıxdı, amma başqası
             # qalır: qalanı "Apple"-a köçür, yoxsa "Apple" blokunda boş
@@ -4457,35 +4526,59 @@ class IPhoneWatcher(threading.Thread):
             if not values:
                 # Telefon hələ hazır deyil (Trust/kilid) — artan fasilə ilə
                 # yenə cəhd: 1, 2, 4, 8 ... 30 s (timeout fırtınası olmasın)
-                self._retry[dev] = (cnt + 1, now + min(30, 2 ** cnt))
+                self._retry[dev] = (cnt + 1, now + (1.5 if cnt < 40 else min(30, 2 ** (cnt - 38))))
                 failed.add(dev)
                 continue
             self._retry.pop(dev, None)
             group = self._group_for(dev)
             info = iphone_block_info(values)
-            # Trust edilibsə: Find My, SN, IMEI (Trust-suz gəlmir) — 3uTools kimi
-            tr = iphone_trusted_info(dev, dev_map.get(dev, ""))
-            if tr:
-                if tr.get("sn"):
-                    info["sn"] = tr["sn"]
-                if tr.get("imei"):
-                    info["imei"] = tr["imei"]
-                ex = tr.get("extra") or {}
-                for k_src, k_dst in (("imei2", "imei2"), ("wifi_mac", "wifi_mac"), ("bt_mac", "bt_mac")):
-                    if isinstance(ex.get(k_src), str) and ex[k_src]:
-                        info[k_dst] = ex[k_src]
-                if isinstance(ex.get("battery_level"), int):
-                    info["battery"] = f"{ex['battery_level']}%" + (" · şarj olunur" if ex.get("battery_charging") else "")
-                if isinstance(ex.get("activation"), str) and ex["activation"]:
-                    info["activation"] = ex["activation"]
-                if info.get("sn"):
-                    info["sn_info"] = apple_sn_info(info["sn"])
-                if tr.get("find_my") is not None:
-                    info["fmip"] = "AÇIQ ⚠ (iCloud kilidi VAR)" if tr["find_my"] \
-                        else "SÖNÜLÜ ✓ (təmiz, kilid yoxdur)"
             self._info[dev] = info
-            phone_publish(self.on_detect, group, info=info)
+            phone_publish(self.on_detect, group, info=dict(info))   # model/iOS dərhal
+            self._try_trusted(dev, dev_map)
+        # Trust/kod ekranı: telefon açılana qədər hər 3 s yenə cəhd, tapılanda əlavə et
+        for dev in current & self._known:
+            if dev not in self._trusted and now >= self._tnext.get(dev, 0):
+                self._try_trusted(dev, dev_map)
         self._known = current - failed
+
+    def _try_trusted(self, dev, dev_map):
+        """Find My, SN, IMEI, batareya (Trust-suz gəlmir) — 3uTools kimi."""
+        self._tnext[dev] = time.time() + 3
+        tr = iphone_trusted_info(dev, dev_map.get(dev, ""))
+        if not tr:
+            return
+        info = self._info.get(dev) or {}
+        if tr.get("sn"):
+            info["sn"] = tr["sn"]
+        if tr.get("imei"):
+            info["imei"] = tr["imei"]
+        ex = tr.get("extra") or {}
+        for k_src, k_dst in (("imei2", "imei2"), ("wifi_mac", "wifi_mac"), ("bt_mac", "bt_mac")):
+            if isinstance(ex.get(k_src), str) and ex[k_src]:
+                info[k_dst] = ex[k_src]
+        if isinstance(ex.get("battery_level"), int):
+            bits = [f"{ex['battery_level']}%"]
+            if ex.get("health"):
+                bits.append(f"sağlamlıq {ex['health']}%")
+            if ex.get("cycles"):
+                bits.append(f"{ex['cycles']} dövr")
+            if ex.get("mah"):
+                bits.append(ex["mah"])
+            if ex.get("battery_charging"):
+                bits.append("şarj olunur")
+            info["battery"] = " · ".join(bits)
+        dt, df = ex.get("disk_total"), ex.get("disk_free")
+        if isinstance(dt, int) and dt > 0:
+            gb = lambda n: f"{n / 1e9:.1f} GB"
+            info["storage"] = f"{gb(dt)} (boş {gb(df)})" if isinstance(df, int) else gb(dt)
+        if isinstance(ex.get("activation"), str) and ex["activation"]:
+            info["activation"] = ex["activation"]
+        if tr.get("find_my") is not None:
+            info["fmip"] = "AÇIQ ⚠ (iCloud kilidi VAR)" if tr["find_my"] \
+                else "SÖNÜLÜ ✓ (təmiz, kilid yoxdur)"
+        self._trusted.add(dev)
+        self._info[dev] = info
+        phone_publish(self.on_detect, self._group_for(dev), info=info)
 
     def stop(self):
         self.running = False
