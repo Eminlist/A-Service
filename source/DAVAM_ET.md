@@ -116,3 +116,16 @@ açır (26.10.2026-dan; əvvəl `rezerv_2026-10-16\dist`-i açırdı).
 - Tam pəncərənin hündürlüyü məlumata görə avtomatik dəyişir.
 - Infinix: "Infinix/Tecno/itel NOTE 50" → "Infinix NOTE 50", Kod "X6858".
 - Fastboot getvar səhvi düzəldi (boş cavabda "Finished." oxunurdu → Xiaomi sanılırdı).
+
+## Yeniliklər (04.12.2026)
+- **D: düymələri:** icazə soruşmur (proqram admin hüquqla işləyir, `uac_admin`); basanda faiz görünür (5→100%),
+  bitəndə aktiv düymə "✔" + rənglə seçilir; D: yalnız çıxarıla bilən/ikinci disk olarsa işləyir, sistem diski rədd edilir.
+- **Avto-başlatma:** Task Scheduler (ONLOGON + HIGHEST) — UAC çıxmır; proqramda və Setup-da açıb-bağlamaq olur
+  (`%APPDATA%\A-SERVICE\autostart_off` markeri).
+- **Android (ADB):** batareya (faiz/sağlamlıq/dövr), canlı şarj, yaddaş, root, bootloader, Wi-Fi/BT MAC, IMEI 2, SIM,
+  sensor, casus proqram (açar söz əsaslı, təxmini), patch yaşı xəbərdarlığı. iPhone (Trust ilə): IMEI 2, MAC, batareya %, aktivləşmə, SN tarixi (yalnız 2021-dən əvvəl).
+- **Samsung:** KG/RMM/FRP yalnız Download rejimi (DVIF) göndərərsə; ADB açıqdırsa əlavə sətirlər.
+- **Ayarlar** (`settings.json`, `portable.flag` olsa EXE yanında): səs, avto-baza, dil (AZ/RU/EN — yalnız sahə adları), Ctrl+Alt+A qısayolu.
+- **Tez yoxlama** düyməsi, **"Naməlum cihazı öyrət…"** (sağ klik menyusu), COM portu tutan proqram təxmini.
+- **Baza:** yeni baza 80%-dən kiçikdirsə rədd edilir, əvvəlki `.bak` saxlanır. Loglar `%LOCALAPPDATA%\A-SERVICE`-də, 30 gündən köhnə silinir.
+- Test edilməyib (telefon lazımdır): ADB/iPhone/Samsung oxumaları real cihazda; D: keçidi real diskdə.

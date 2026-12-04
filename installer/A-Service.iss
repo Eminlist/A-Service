@@ -32,31 +32,77 @@ Name: "desktopicon"; Description: "Masaüstü qısayolu"; GroupDescription: "Əl
 
 [Files]
 Source: "..\out\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+; adb/sürücülər Setup-ın içindədir (oflayn). VendorDir-də platform-tools yoxdursa, quraşdırma
+; zamanı Google-dan avtomatik yüklənir (aşağıdakı [Code]).
+#ifexist VendorDir + "\platform-tools\adb.exe"
+  #define BUNDLED_TOOLS
 Source: "{#VendorDir}\platform-tools\*"; DestDir: "{app}\platform-tools"; Flags: ignoreversion recursesubdirs
+#endif
+#ifexist VendorDir + "\drivers\VC_redist.x64.exe"
 Source: "{#VendorDir}\drivers\*"; DestDir: "{app}\drivers"; Flags: ignoreversion recursesubdirs
+#endif
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Sil ({#AppName})"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
-Name: "{userstartup}\TelefonDetektoru"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: autostart
 
 [Run]
+; Avto-başlatma: UAC soruşmayan Task Scheduler tapşırığı (proqram admin hüquqla işləyir)
+Filename: "schtasks.exe"; Parameters: "/Create /TN A-SERVICE /TR ""\""{app}\{#AppExe}\"""" /SC ONLOGON /RL HIGHEST /F"; Flags: runhidden; Tasks: autostart
 Filename: "{app}\{#AppExe}"; Description: "{#AppName} başlat"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "schtasks.exe"; Parameters: "/Delete /TN A-SERVICE /F"; Flags: runhidden; RunOnceId: "DelTask"
 Filename: "taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden; RunOnceId: "KillApp"
 
 [UninstallDelete]
-Type: files; Name: "{userstartup}\TelefonDetektoru.lnk"
 Type: filesandordirs; Name: "{userappdata}\A-SERVICE"
+Type: filesandordirs; Name: "{app}\platform-tools"
 
 [Code]
+#ifndef BUNDLED_TOOLS
+var
+  DownloadPage: TDownloadWizardPage;
+
+procedure InitializeWizard;
+begin
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
+end;
+
+// adb (platform-tools) Setup-da yoxdursa, "Hazırdır" səhifəsindən sonra Google-dan yüklənir.
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = wpReady then
+  begin
+    DownloadPage.Clear;
+    DownloadPage.Add('https://dl.google.com/android/repository/platform-tools-latest-windows.zip', 'platform-tools.zip', '');
+    DownloadPage.Show;
+    try
+      try
+        DownloadPage.Download;
+      except
+        SuppressibleMsgBox('adb yüklənmədi (internet?): ' + GetExceptionMessage, mbError, MB_OK, IDOK);
+        Result := False;
+      end;
+    finally
+      DownloadPage.Hide;
+    end;
+  end;
+end;
+#endif
+
 // Autostart seçilməyibsə proqram qısayolu özü yenidən yaratmasın deyə "söndürülüb" markeri yazılır.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Dir: String;
+  ResultCode: Integer;
 begin
+#ifndef BUNDLED_TOOLS
+  if CurStep = ssInstall then
+    Exec('powershell.exe', '-NoProfile -Command "Expand-Archive -Force -LiteralPath ''' + ExpandConstant('{tmp}\platform-tools.zip') + ''' -DestinationPath ''' + ExpandConstant('{app}') + '''"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+#endif
   if CurStep = ssPostInstall then
   begin
     Dir := ExpandConstant('{userappdata}\A-SERVICE');

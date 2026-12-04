@@ -156,6 +156,99 @@ except Exception:
     _log_dir = _base_dir
 LOG_PATH = os.path.join(_log_dir, "telefon_detektoru_log.txt")
 
+# ---- İstifadəçi ayarları (settings.json). EXE yanında "portable.flag" faylı varsa
+# portativ rejim: ayarlar EXE yanında saxlanır, kompüterdə iz qalmır.
+_SETTINGS_DEFAULT = {"autoupdate": True, "sound": True, "hotkey": True, "lang": "az"}
+_settings_cache = None
+
+
+def _settings_path():
+    if os.path.exists(os.path.join(_base_dir, "portable.flag")):
+        return os.path.join(_base_dir, "settings.json")
+    return os.path.join(_log_dir, "settings.json")
+
+
+def settings():
+    global _settings_cache
+    if _settings_cache is None:
+        data = dict(_SETTINGS_DEFAULT)
+        try:
+            import json
+            with open(_settings_path(), encoding="utf-8") as f:
+                data.update({k: v for k, v in json.load(f).items() if k in _SETTINGS_DEFAULT})
+        except Exception:
+            pass
+        _settings_cache = data
+    return _settings_cache
+
+
+def save_settings():
+    try:
+        import json
+        with open(_settings_path(), "w", encoding="utf-8") as f:
+            json.dump(settings(), f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        log_error("save_settings", e)
+
+
+def cleanup_old_logs(days=30):
+    """30 gündən köhnə log fayllarını silir (aktiv log tez-tez yazıldığı üçün qalır)."""
+    try:
+        cutoff = time.time() - days * 86400
+        for name in os.listdir(_log_dir):
+            fp = os.path.join(_log_dir, name)
+            if name.startswith("telefon_detektoru") and name.endswith((".txt", ".old", ".log")) \
+                    and os.path.getmtime(fp) < cutoff:
+                os.remove(fp)
+    except Exception:
+        pass
+
+
+# ---- Dil (AZ/RU/EN): məlumat sahələrinin adları. Yeni dil bir telefon oxunandan sonra görünür.
+_LABELS_I18N = {
+    "ru": {"Model": "Модель", "Kod": "Код", "Rejim": "Режим", "Qeyd": "Примечание", "Batareya": "Батарея",
+           "Şarj": "Зарядка", "Yaddaş": "Память", "Casus proqram": "Шпионские приложения",
+           "Sensor": "Датчики", "SN tarixi": "Дата по SN", "Aktivləşmə": "Активация",
+           "SIM": "SIM", "Patch": "Патч"},
+    "en": {"Model": "Model", "Kod": "Code", "Rejim": "Mode", "Qeyd": "Note", "Batareya": "Battery",
+           "Şarj": "Charge", "Yaddaş": "Storage", "Casus proqram": "Spyware check",
+           "Sensor": "Sensors", "SN tarixi": "SN date", "Aktivləşmə": "Activation",
+           "SIM": "SIM", "Patch": "Patch"},
+}
+
+
+def tr_label(label):
+    return _LABELS_I18N.get(settings().get("lang", "az"), {}).get(label, label)
+
+
+def play_sound(connected: bool):
+    """Telefon qoşulanda/çıxanda qısa səs (ayarlardan söndürülə bilər)."""
+    if not settings().get("sound", True):
+        return
+    def _beep():
+        try:
+            import winsound
+            winsound.Beep(1100 if connected else 600, 110)
+        except Exception:
+            pass
+    threading.Thread(target=_beep, daemon=True).start()
+
+
+_COM_HOLDER_NAMES = ("odin", "smartswitch", "smart_switch", "kies", "z3x", "zxw", "samfw", "unlocktool",
+                     "miracle", "chimera", "octoplus", "pandora", "hydra", "dctool", "sigma", "nck")
+
+
+def likely_com_holders():
+    """COM portu tutan proqramı Windows birbaşa vermir — bilinən servis proqramlarından
+    hansının işlədiyini göstərir (təxminidir)."""
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                             timeout=6, creationflags=_no_window()).stdout
+        names = {l.split('","')[0].strip('"') for l in out.splitlines() if l}
+        return sorted(n for n in names if any(k in n.lower() for k in _COM_HOLDER_NAMES))[:3]
+    except Exception:
+        return []
+
 
 LOG_MAX_BYTES = 1_000_000   # log bu ölçünü keçəndə .old-a köçürülür (sonsuz böyüməsin)
 
@@ -350,6 +443,42 @@ def with_marketing_name(model: str) -> str:
     return f"{model} ({name})" if name else model
 
 
+# ---- "Öyrət" rejimi: naməlum USB cihazına (VID:PID) istifadəçi ad verir, lokal saxlanır ----
+_LAST_UNKNOWN = None        # son görünən naməlum cihazın dev_id-si
+_learned_cache = None
+
+
+def _vidpid(dev_id: str):
+    m = re.search(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", dev_id or "", re.I)
+    return f"{m.group(1)}:{m.group(2)}".upper() if m else None
+
+
+def _learn_path():
+    return os.path.join(_log_dir, "learned_devices.json")
+
+
+def learned_devices() -> dict:
+    global _learned_cache
+    if _learned_cache is None:
+        try:
+            import json
+            with open(_learn_path(), encoding="utf-8") as f:
+                _learned_cache = {k: str(v) for k, v in json.load(f).items()}
+        except Exception:
+            _learned_cache = {}
+    return _learned_cache
+
+
+def learn_device(vidpid: str, name: str):
+    import json
+    learned_devices()[vidpid] = name.strip()
+    try:
+        with open(_learn_path(), "w", encoding="utf-8") as f:
+            json.dump(_learned_cache, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        log_error("learn_device", e)
+
+
 def classify(name: str, extra: str = "", dev_id: str = ""):
     """Cihaz adına (və mümkünsə əlavə Description/Caption mətninə) baxıb
     marka/model müəyyən edir. `extra` yalnız modeli daha dəqiq tapmaq üçün
@@ -361,6 +490,10 @@ def classify(name: str, extra: str = "", dev_id: str = ""):
     com_match = COM_PATTERN.search(name)
     com_suffix = f"  [COM{com_match.group(1)}]" if com_match else ""
     low = name.lower()
+
+    vp = _vidpid(dev_id)
+    if vp and vp in learned_devices():          # istifadəçinin öyrətdiyi ad
+        return f"{learned_devices()[vp]} (öyrədilib){com_suffix}"
 
     # 1) Dəqiq model kodu axtar (əvvəlcə əsas addan, sonra əlavə mətndən)
     for brand, pattern in MODEL_PATTERNS:
@@ -389,7 +522,11 @@ def classify(name: str, extra: str = "", dev_id: str = ""):
     #    telefonla əlaqəsi olmayan adi portları (Bluetooth, modem və s.) çıxarıb,
     #    qalanını göstər ki, naməlum drayver/chipset əldən qaçmasın
     if com_match and not any(k in low for k in COM_EXCLUDE_KEYWORDS):
-        return f"Naməlum cihaz — COM{com_match.group(1)} portu  (Fayl adı: {name})"
+        global _LAST_UNKNOWN
+        if vp:
+            _LAST_UNKNOWN = dev_id
+        vp_txt = f" [{vp}]" if vp else ""
+        return f"Naməlum cihaz — COM{com_match.group(1)} portu{vp_txt}  (Fayl adı: {name})"
 
     return None
 
@@ -454,6 +591,18 @@ PHONE_FIELDS = [
     ("baseband", "Baseband"),
     ("sn", "SN"),
     ("imei", "IMEI"),
+    ("imei2", "IMEI 2"),
+    ("sim", "SIM"),
+    ("wifi_mac", "Wi-Fi MAC"),
+    ("bt_mac", "BT MAC"),
+    ("battery", "Batareya"),
+    ("charge", "Şarj"),
+    ("storage", "Yaddaş"),
+    ("sn_info", "SN tarixi"),
+    ("activation", "Aktivləşmə"),
+    ("root", "Root"),
+    ("sensors", "Sensor"),
+    ("spy", "Casus proqram"),
     ("ecid", "ECID"),
     ("fmip", "Find My"),
     ("bootloader", "Bootloader"),
@@ -539,7 +688,7 @@ def format_phone_block(group: str, usb_model=None, info=None, usb_mode="MTP") ->
             continue
         if key == "os":
             label = info.get("os_label") or "OS"
-        lines.append(f"{label} : {value}")
+        lines.append(f"{tr_label(label)} : {value}")
     return "\n".join(lines)
 
 
@@ -708,9 +857,17 @@ def update_model_db(force=False) -> bool:
     db = build_model_db(raw)
     if len(db) < MODEL_DB_MIN_MODELS:
         raise ValueError(f"siyahı yarımçıqdır: {len(db)} model")
+    old_n = len(_MODEL_DB or {})
+    if old_n and len(db) < old_n * 0.8:   # yeni baza şübhəli dərəcədə kiçikdir — köhnəni saxla
+        raise ValueError(f"yeni baza kiçikdir: {len(db)} < {old_n}")
     tmp = path + ".tmp"
     with gzip.open(tmp, "wb", compresslevel=9) as f:
         f.write(json.dumps(db, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    try:                            # geri qayıtmaq üçün əvvəlki bazanın nüsxəsi
+        if os.path.exists(path):
+            shutil.copy2(path, path + ".bak")
+    except Exception:
+        pass
     os.replace(tmp, path)          # yalnız tam yazılandan sonra köhnəni əvəz et
     # bütün keşlənmiş indeksləri sıfırla ki, yeni bazadan yenidən qurulsun
     # (əks halda "Baza yenilə"-dən sonra CPH/RMX axtarışı köhnə indeksdən işləyərdi)
@@ -1459,7 +1616,18 @@ def iphone_trusted_info(device_id, udid):
         sn = getval(key="SerialNumber")
         imei = getval(key="InternationalMobileEquipmentIdentity")
         log_at("findmy", f"{udid}: IsAssociated={fm!r} SN={sn!r} IMEI={imei!r}")
+        extra = {}
+        try:   # əlavə (yalnız oxuma): IMEI 2, MAC-lar, batareya faizi, aktivləşmə
+            extra["imei2"] = getval(key="InternationalMobileEquipmentIdentity2")
+            extra["wifi_mac"] = getval(key="WiFiAddress")
+            extra["bt_mac"] = getval(key="BluetoothAddress")
+            extra["activation"] = getval(key="ActivationState")
+            extra["battery_level"] = getval(domain="com.apple.mobile.battery", key="BatteryCurrentCapacity")
+            extra["battery_charging"] = getval(domain="com.apple.mobile.battery", key="BatteryIsCharging")
+        except Exception as e:
+            log_error("iphone_extra", e)
         return {
+            "extra": extra,
             "find_my": fm if isinstance(fm, bool) else None,
             "sn": sn if isinstance(sn, str) and sn else None,
             "imei": imei if isinstance(imei, str) and imei else None,
@@ -1918,6 +2086,172 @@ def iphone_block_info(v: dict) -> dict:
         "ecid": f"{ecid:X}" if isinstance(ecid, int) else None,
         "mode": "Normal",
     }
+
+
+# ---------------------------------------------------------------------
+# ƏLAVƏ İMKANLAR: batareya, yaddaş, root, MAC/SIM, sensor, casus proqram,
+# patch yaşı, Apple SN tarixi. Hamısı yalnız OXUMADIR (telefona heç nə yazılmır).
+# ---------------------------------------------------------------------
+import datetime as _dt
+
+# Casus (stalkerware) proqram adlarında rast gəlinən açar sözlər — TƏXMİNİ yoxlamadır,
+# nəticə "şübhəli"dir, qəti hökm deyil.
+SPY_KEYWORDS = ("mspy", "flexispy", "thetruthspy", "hoverwatch", "xnspy", "spyzie", "spyic",
+                "eyezy", "cocospy", "phonesheriff", "stalkerware", "spyphone", "mobilespy",
+                "spyera", "spy.", ".spy", "spyapp")
+
+_BATT_HEALTH = {"1": "naməlum", "2": "yaxşı", "3": "həddən artıq isti ⚠", "4": "ölü ⚠",
+                "5": "həddən artıq gərginlik ⚠", "6": "xəta ⚠", "7": "soyuq"}
+
+_APPLE_SN_YEAR = {"C": (2010, 1), "D": (2010, 2), "F": (2011, 1), "G": (2011, 2),
+                  "H": (2012, 1), "J": (2012, 2), "K": (2013, 1), "L": (2013, 2),
+                  "M": (2014, 1), "N": (2014, 2), "P": (2015, 1), "Q": (2015, 2),
+                  "R": (2016, 1), "S": (2016, 2), "T": (2017, 1), "V": (2017, 2),
+                  "W": (2018, 1), "X": (2018, 2), "Y": (2019, 1), "Z": (2019, 2)}
+
+
+def patch_with_age(patch):
+    """'2024-05-01' → patch 12 aydan köhnədirsə xəbərdarlıq əlavə edir."""
+    if not patch or not isinstance(patch, str):
+        return patch
+    try:
+        txt = patch.strip()
+        d = _dt.date.fromisoformat(txt if len(txt) == 10 else txt[:7] + "-01")
+    except Exception:
+        return patch
+    t = _dt.date.today()
+    months = (t.year - d.year) * 12 + (t.month - d.month)
+    return f"{patch} ⚠ köhnədir ({months} ay)" if months >= 12 else patch
+
+
+def apple_sn_info(sn):
+    """12 simvollu köhnə Apple SN-dən istehsal ili (2021-dən sonrakılar təsadüfidir,
+    dekod olunmur → None)."""
+    if not sn or len(sn) != 12:
+        return None
+    y = _APPLE_SN_YEAR.get(sn[3].upper())
+    return f"{y[0]}, ilin {y[1]}-ci yarısı (təxmini)" if y else None
+
+
+def _split_sections(text: str) -> dict:
+    parts = re.split(r"^@@(\w+)[ \t]*\r?$", text or "", flags=re.M)
+    return {parts[i]: parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+
+
+def adb_extras(serial, props):
+    """ADB ilə tək shell çağırışında batareya, yaddaş, root, MAC, SIM, sensor, casus
+    proqram yoxlaması. Heç nə tapılmasa sahə boş qalır (göstərilmir)."""
+    cmd = ("echo @@BAT; dumpsys battery 2>/dev/null; "
+           "echo @@CYC; cat /sys/class/power_supply/battery/cycle_count 2>/dev/null; "
+           "echo @@FULL; cat /sys/class/power_supply/battery/charge_full 2>/dev/null; "
+           "echo @@DES; cat /sys/class/power_supply/battery/charge_full_design 2>/dev/null; "
+           "echo @@CUR; cat /sys/class/power_supply/battery/current_now 2>/dev/null; "
+           "echo @@DF; df /data 2>/dev/null; "
+           "echo @@SU; ls /system/xbin/su /system/bin/su /sbin/su /su/bin/su /data/adb/magisk 2>/dev/null; "
+           "echo @@WIFI; cat /sys/class/net/wlan0/address 2>/dev/null; "
+           "echo @@BT; settings get secure bluetooth_address 2>/dev/null; "
+           "echo @@FEAT; pm list features 2>/dev/null; "
+           "echo @@PKG; pm list packages 2>/dev/null")
+    try:
+        out = subprocess.run([ADB_EXE, "-s", serial, "shell", cmd], capture_output=True, text=True,
+                             timeout=15, encoding="utf-8", errors="ignore",
+                             creationflags=_no_window()).stdout
+    except Exception as e:
+        log_error("adb_extras", e)
+        return {}
+    sec = _split_sections(out)
+    r = {}
+    props = props or {}
+
+    # --- batareya + canlı şarj ---
+    kv = {k.strip().lower(): v.strip() for k, v in re.findall(r"^\s*([A-Za-z ]+):\s*(.+)$", sec.get("BAT", ""), re.M)}
+    bits = []
+    if kv.get("level", "").isdigit():
+        bits.append(f"{kv['level']}%")
+    if kv.get("temperature", "").lstrip("-").isdigit():
+        bits.append(f"{int(kv['temperature']) / 10:.1f} °C")
+    full, des = sec.get("FULL", ""), sec.get("DES", "")
+    if full.isdigit() and des.isdigit() and int(des) > 0:
+        bits.append(f"sağlamlıq {min(100, round(int(full) * 100 / int(des)))}%")
+    if sec.get("CYC", "").isdigit():
+        bits.append(f"{sec['CYC']} dövr")
+    if kv.get("health") in _BATT_HEALTH and kv["health"] != "2":
+        bits.append(_BATT_HEALTH[kv["health"]])
+    if bits:
+        r["battery"] = " · ".join(bits)
+    chg = []
+    if kv.get("voltage", "").isdigit():
+        chg.append(f"{int(kv['voltage']) / 1000:.2f} V")
+    cur = sec.get("CUR", "").lstrip("-")
+    if cur.isdigit():
+        ma = int(cur) / 1000 if int(cur) > 20000 else int(cur)   # µA və ya mA
+        sign = "-" if sec.get("CUR", "").startswith("-") else "+"
+        chg.append(f"{sign}{ma:.0f} mA")
+    if chg:
+        r["charge"] = ", ".join(chg)
+
+    # --- yaddaş ---
+    for line in sec.get("DF", "").splitlines():
+        nums = re.findall(r"\b(\d{6,})\b", line)
+        if len(nums) >= 3:
+            total_gb = int(nums[0]) / 1024 / 1024
+            avail_gb = int(nums[2]) / 1024 / 1024
+            nominal = next((n for n in (8, 16, 32, 64, 128, 256, 512, 1024, 2048) if n >= total_gb), None)
+            r["storage"] = (f"{nominal} GB (istifadəçi hissəsi {total_gb:.0f} GB, boş {avail_gb:.0f} GB)"
+                            if nominal else f"{total_gb:.0f} GB")
+            break
+
+    # --- root / bootloader ---
+    su = [l for l in sec.get("SU", "").splitlines() if l.startswith("/") and "No such" not in l]
+    if su:
+        r["root"] = "VAR ⚠"
+    elif props.get("ro.debuggable") == "1":
+        r["root"] = "Yoxdur (amma debuggable build ⚠)"
+    else:
+        r["root"] = "Yoxdur"
+    locked = props.get("ro.boot.flash.locked")
+    vb = (props.get("ro.boot.verifiedbootstate") or "").lower()
+    if locked == "0" or vb == "orange":
+        r["bootloader"] = "AÇIQ (unlocked) ⚠"
+    elif locked == "1" or vb == "green":
+        r["bootloader"] = "Bağlı (locked)"
+
+    # --- MAC, IMEI 2, SIM ---
+    mac = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+    if mac.match(sec.get("WIFI", "")):
+        r["wifi_mac"] = sec["WIFI"].upper()
+    if mac.match(sec.get("BT", "")):
+        r["bt_mac"] = sec["BT"].upper()
+    imeis = []
+    for key in ("ril.imei", "persist.radio.imei", "persist.radio.imei1", "ro.ril.oem.imei",
+                "ro.ril.oem.imei1", "ril.imei1", "persist.radio.imei2", "ro.ril.oem.imei2", "ril.imei2"):
+        v = props.get(key)
+        if v and re.fullmatch(r"\d{15}", v) and v not in imeis:
+            imeis.append(v)
+    if imeis:
+        r["imei"] = imeis[0]
+        if len(imeis) > 1:
+            r["imei2"] = imeis[1]
+    sim_state = props.get("gsm.sim.state")
+    oper = (props.get("gsm.operator.alpha") or "").strip(", ")
+    if sim_state or oper:
+        r["sim"] = " · ".join(x for x in (sim_state, oper) if x)
+
+    # --- sensorlar ---
+    feats = sec.get("FEAT", "")
+    if feats:
+        need = {"accelerometer": "akselerometr", "gyroscope": "giroskop",
+                "proximity": "yaxınlıq", "light": "işıq", "compass": "kompas"}
+        missing = [az for en, az in need.items() if f"android.hardware.sensor.{en}" not in feats]
+        r["sensors"] = ("hamısı var (akselerometr, giroskop, yaxınlıq, işıq, kompas)" if not missing
+                        else "çatışmır ⚠: " + ", ".join(missing))
+
+    # --- şübhəli (casus) proqramlar ---
+    pk = [p[8:] for p in sec.get("PKG", "").splitlines() if p.startswith("package:")]
+    spy = sorted({p for p in pk if any(k in p.lower() for k in SPY_KEYWORDS)})
+    if pk:
+        r["spy"] = ("şübhəli: " + ", ".join(spy[:4]) + " ⚠ (yoxlayın)") if spy else "tapılmadı"
+    return r
 
 
 def adb_service(serial, service, timeout=4):
@@ -2662,6 +2996,10 @@ def read_samsung_download(port: str):
         "did": (pairs.get("DID") or "").strip() or None,
         "chip": (pairs.get("PRODUCT") or "").strip() or None,
         "prov": (pairs.get("PROV") or "").strip() or None,
+        # KG/RMM/FRP: yalnız cihaz DVIF-də göndərərsə (bütün modellər göndərmir)
+        "kg": (pairs.get("KG") or pairs.get("KG_STATE") or "").strip() or None,
+        "rmm": (pairs.get("RMM") or pairs.get("RMM_STATE") or "").strip() or None,
+        "frp": (pairs.get("FRP") or pairs.get("FRP_LOCK") or "").strip() or None,
     }
     return info
 
@@ -2862,6 +3200,16 @@ def adb_samsung_props():
                     if (prop("ro.product.manufacturer") or "").lower() == "samsung":
                         result = {"android": prop("ro.build.version.release"),
                                   "patch": prop("ro.build.version.security_patch")}
+                        try:
+                            pr = subprocess.run([ADB_EXE, "-s", parts[0], "shell", "getprop"],
+                                                capture_output=True, text=True, timeout=8,
+                                                encoding="utf-8", errors="ignore",
+                                                creationflags=no_window).stdout
+                            pmap = {k: v.strip() for k, v in
+                                    re.findall(r"^\[([^\]]+)\]:\s*\[(.*)\]\s*$", pr, re.M) if v.strip()}
+                            result["extras"] = adb_extras(parts[0], pmap)
+                        except Exception as e:
+                            log_error("adb_samsung_extras", e)
                         break
         except Exception:
             pass
@@ -2890,10 +3238,12 @@ def format_samsung_block(info: dict) -> str:
 
     android = info.get("android")
     patch = info.get("patch")
+    extras = {}
     if not android or not patch:
         adb = adb_samsung_props()
         android = android or adb.get("android")
         patch = patch or adb.get("patch")
+        extras = adb.get("extras") or {}
     # Hələ də yoxdursa, firmware kodundan il-ayı hesabla
     if not patch:
         patch = samsung_patch_from_ap(model, info.get("ap"))
@@ -2922,7 +3272,7 @@ def format_samsung_block(info: dict) -> str:
         f"IMEI : {imei}" if imei else None,
         f"Android version : {android}" if android else None,
         f"Bit : {bit}" if bit else None,
-        f"Security patch level : {patch}" if patch else None,
+        f"Security patch level : {patch_with_age(patch)}" if patch else None,
         lock_line,
         # Download rejimi (DVIF) əlavə sahələri — yalnız varsa görünür
         f"Yaddaş : {info.get('storage')}" if info.get("storage") else None,
@@ -2930,6 +3280,22 @@ def format_samsung_block(info: dict) -> str:
         f"Unique number : {info.get('un')}" if info.get("un") else None,
         f"Device ID : {info.get('did')}" if info.get("did") else None,
         f"Provisioning : {info.get('prov')}" if info.get("prov") else None,
+        # Download rejimində cihaz verərsə (yoxsa göstərilmir)
+        f"KG : {info.get('kg')}" if info.get("kg") else None,
+        f"RMM : {info.get('rmm')}" if info.get("rmm") else None,
+        f"FRP : {info.get('frp')}" if info.get("frp") else None,
+        # ADB açıqdırsa əlavə məlumat
+        f"IMEI 2 : {extras.get('imei2')}" if extras.get("imei2") else None,
+        f"SIM : {extras.get('sim')}" if extras.get("sim") else None,
+        f"Wi-Fi MAC : {extras.get('wifi_mac')}" if extras.get("wifi_mac") else None,
+        f"BT MAC : {extras.get('bt_mac')}" if extras.get("bt_mac") else None,
+        f"Batareya : {extras.get('battery')}" if extras.get("battery") else None,
+        f"Şarj : {extras.get('charge')}" if extras.get("charge") else None,
+        f"Yaddaş : {extras.get('storage')}" if extras.get("storage") and not info.get("storage") else None,
+        f"Bootloader : {extras.get('bootloader')}" if extras.get("bootloader") else None,
+        f"Root : {extras.get('root')}" if extras.get("root") else None,
+        f"Sensor : {extras.get('sensors')}" if extras.get("sensors") else None,
+        f"Casus proqram : {extras.get('spy')}" if extras.get("spy") else None,
         region,     # CSC / Region — ən aşağıda
         f"⚠ {info.get('note')}" if info.get("note") else None,
     ]
@@ -3288,8 +3654,10 @@ class DeviceWatcher(threading.Thread):
                             with lock:
                                 for m in phones:
                                     if not m.get("csc"):
-                                        m["note"] = (f"{p} başqa proqramdadır (ZXW/SamFW/"
-                                                     "Smart Switch?) — CSC/IMEI oxunmadı")
+                                        holders = likely_com_holders()
+                                        who = (", ".join(holders)) if holders else "ZXW/SamFW/Smart Switch?"
+                                        m["note"] = (f"{p} başqa proqramdadır ({who}) "
+                                                     "— CSC/IMEI oxunmadı")
                             republish()
                             return
                         time.sleep(1.0)
@@ -3716,6 +4084,12 @@ class ADBWatcher(threading.Thread):
         if group.startswith("Huawei"):
             # Huawei/Honor build: "ANE-LX1 9.1.0.252(C432E5R1P7)"
             info["build"] = props.get("ro.build.display.id")
+        if state == "device":
+            try:   # batareya, yaddaş, root, MAC/SIM, sensor, casus proqram (yalnız oxuma)
+                info.update({k: v for k, v in adb_extras(serial, props).items() if v})
+            except Exception as e:
+                log_error("adb_extras", e)
+        info["patch"] = patch_with_age(info.get("patch"))
         return group, info
 
     def _list_authorized(self):
@@ -3756,6 +4130,28 @@ class ADBWatcher(threading.Thread):
         self.running = False
 
 
+class HotkeyThread(threading.Thread):
+    """Qlobal Ctrl+Alt+A qısayolu (pəncərəni aç/bağla). Qeydiyyat alınmasa səssiz keçir."""
+
+    def __init__(self, callback):
+        super().__init__(daemon=True)
+        self.callback = callback
+
+    def run(self):
+        try:
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            # MOD_ALT=1, MOD_CONTROL=2, MOD_NOREPEAT=0x4000, 'A'=0x41
+            if not u.RegisterHotKey(None, 1, 0x0001 | 0x0002 | 0x4000, 0x41):
+                return
+            msg = wintypes.MSG()
+            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+                if msg.message == 0x0312:   # WM_HOTKEY
+                    self.callback()
+        except Exception as e:
+            log_error("HotkeyThread", e)
+
+
 class ModelDbUpdater(threading.Thread):
     """Fonda: açılışda və sonra hər 6 saatdan bir bazanın yaşını yoxlayır,
     7 gündən köhnədirsə Google-dan yeniləyir. İnternet yoxdursa — səssizcə
@@ -3771,14 +4167,15 @@ class ModelDbUpdater(threading.Thread):
     def run(self):
         time.sleep(20)   # açılışda telefon tanıma işini ləngitməsin
         while self.running:
-            try:
-                update_model_db()
-            except Exception as e:
-                log_error("ModelDbUpdater", e)
-            try:
-                update_apple_db()          # Apple (iPhone/iPad) bazası da həftədə bir
-            except Exception as e:
-                log_error("ModelDbUpdater.apple", e)
+            if settings().get("autoupdate", True):   # ayarlardan söndürülə bilər
+                try:
+                    update_model_db()
+                except Exception as e:
+                    log_error("ModelDbUpdater", e)
+                try:
+                    update_apple_db()          # Apple (iPhone/iPad) bazası da həftədə bir
+                except Exception as e:
+                    log_error("ModelDbUpdater.apple", e)
             self.on_status(self._status())
             waited = 0
             while self.running and waited < self.CHECK_EVERY:
@@ -3881,6 +4278,16 @@ class IPhoneWatcher(threading.Thread):
                     info["sn"] = tr["sn"]
                 if tr.get("imei"):
                     info["imei"] = tr["imei"]
+                ex = tr.get("extra") or {}
+                for k_src, k_dst in (("imei2", "imei2"), ("wifi_mac", "wifi_mac"), ("bt_mac", "bt_mac")):
+                    if isinstance(ex.get(k_src), str) and ex[k_src]:
+                        info[k_dst] = ex[k_src]
+                if isinstance(ex.get("battery_level"), int):
+                    info["battery"] = f"{ex['battery_level']}%" + (" · şarj olunur" if ex.get("battery_charging") else "")
+                if isinstance(ex.get("activation"), str) and ex["activation"]:
+                    info["activation"] = ex["activation"]
+                if info.get("sn"):
+                    info["sn_info"] = apple_sn_info(info["sn"])
                 if tr.get("find_my") is not None:
                     info["fmip"] = "AÇIQ ⚠ (iCloud kilidi VAR)" if tr["find_my"] \
                         else "SÖNÜLÜ ✓ (təmiz, kilid yoxdur)"
@@ -4050,6 +4457,19 @@ class App:
         self.btn_auto.pack(fill="x")
         self._refresh_auto_button()
 
+        # Ayarlar sırası: səs, avto-yeniləmə, dil, tez yoxlama
+        s_row = tk.Frame(self.full, bg=self.BG)
+        s_row.pack(side="bottom", fill="x", padx=6, pady=(0, 3))
+        self._setting_btns = {}
+        for key, cmd in (("sound", self.toggle_sound), ("autoupdate", self.toggle_autoupdate),
+                         ("lang", self.cycle_lang), ("quick", self.quick_check)):
+            b = tk.Button(s_row, command=cmd, font=("Segoe UI", 8), relief="flat", borderwidth=0,
+                          highlightthickness=1, highlightbackground=self.LINE, highlightcolor=self.LINE,
+                          cursor="hand2", padx=4, pady=5, bg=self.BTN_BG, fg=self.MUT)
+            b.pack(side="left", expand=True, fill="x", padx=(0 if key == "sound" else 3, 0))
+            self._setting_btns[key] = b
+        self._refresh_setting_buttons()
+
         body = tk.Frame(self.full, bg=self.BG)
         body.pack(fill="both", expand=True, padx=6, pady=(2, 4))
 
@@ -4070,6 +4490,7 @@ class App:
         self.copy_menu = tk.Menu(root, tearoff=0)
         self.copy_menu.add_command(label="Kopyala", command=self._copy_selection)
         self.copy_menu.add_command(label="Hamısını kopyala", command=self._copy_all)
+        self.copy_menu.add_command(label="Naməlum cihazı öyrət…", command=self._learn_unknown)
         self.text.bind("<Button-3>", self._show_copy_menu)
 
         # Hazırda qoşulu olan cihazlar: dev_id -> göstərilən sətir
@@ -4103,6 +4524,8 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self._poll_d()
+        if settings().get("hotkey", True):
+            HotkeyThread(lambda: self.root.after(0, self.toggle_full)).start()
         self._show(self._idle_view())
         self._hover_poll()
 
@@ -4294,6 +4717,56 @@ class App:
                      highlightthickness=1, highlightbackground=self.LINE,
                      highlightcolor=self.LINE).pack(side="left", padx=(0, 5))
 
+    # ---- Ayarlar (səs, avto-yeniləmə, dil), tez yoxlama, qısayol ----
+    def _refresh_setting_buttons(self):
+        st = settings()
+        txt = {"sound": "Səs: " + ("AÇIQ" if st["sound"] else "BAĞLI"),
+               "autoupdate": "Avto-baza: " + ("AÇIQ" if st["autoupdate"] else "BAĞLI"),
+               "lang": "Dil: " + st["lang"].upper(),
+               "quick": "Tez yoxlama"}
+        for k, b in self._setting_btns.items():
+            on = k == "quick" or (k in ("sound", "autoupdate") and st[k]) or k == "lang"
+            b.config(text=txt[k], fg=self.ACCENT if on else self.MUT)
+
+    def toggle_sound(self):
+        settings()["sound"] = not settings()["sound"]
+        save_settings()
+        self._refresh_setting_buttons()
+
+    def toggle_autoupdate(self):
+        settings()["autoupdate"] = not settings()["autoupdate"]
+        save_settings()
+        self._refresh_setting_buttons()
+
+    def cycle_lang(self):
+        order = ["az", "ru", "en"]
+        cur = settings().get("lang", "az")
+        settings()["lang"] = order[(order.index(cur) + 1) % 3] if cur in order else "az"
+        save_settings()
+        self._refresh_setting_buttons()
+        self.status_var.set("Dil dəyişdi — məlumat telefon yenidən oxunanda yenilənir")
+
+    def quick_check(self):
+        """Böyük yazıda yalnız vacib sətirlər: model, IMEI, kilid/Find My, root, bootloader."""
+        keys = ("Model", "Модель", "IMEI", "Find My", "FRP", "KG", "RMM", "Operator kilidi",
+                "Root", "Bootloader", "Batareya", "Battery", "Батарея", "Casus", "Spyware")
+        lines = [l for l in self._display_text().splitlines() if l.split(" : ")[0].strip() in keys]
+        win = tk.Toplevel(self.root)
+        win.title("Tez yoxlama")
+        win.attributes("-topmost", True)
+        win.configure(bg=self.BG)
+        tk.Label(win, text="\n".join(lines) if lines else "Telefon qoşulmayıb", bg=self.BG, fg=self.INFO_FG,
+                 font=("Segoe UI", 14, "bold"), justify="left", padx=24, pady=18).pack()
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.after(30000, win.destroy)
+
+    def toggle_full(self):
+        """Qlobal qısayol (Ctrl+Alt+A): pəncərəni aç/bağla."""
+        if getattr(self, "view", None) == "full":
+            self._show(self._idle_view())
+        else:
+            self._show("full")
+
     # ---- Avto-başlatma ----
     def _refresh_auto_button(self):
         on = autostart_enabled()
@@ -4319,18 +4792,20 @@ class App:
 
     def _refresh_d_buttons(self):
         state = self._d_readonly()
-        # Aktiv rejim rənglə seçilir: yalnız oxu = firuzəyi, yaz+oxu = narıncı.
+        # Aktiv rejim aydın görünür: "✔" işarəsi + rəng. Yalnız oxu = firuzəyi, yaz+oxu = narıncı.
         ro_on = dict(bg="#15302b", fg=self.ACCENT, activebackground="#15302b",
                      activeforeground=self.ACCENT, font=("Segoe UI", 8, "bold"),
-                     highlightbackground=self.ACCENT, highlightcolor=self.ACCENT)
+                     highlightbackground=self.ACCENT, highlightcolor=self.ACCENT, highlightthickness=2)
         rw_on = dict(bg="#2e2514", fg=self.WARN, activebackground="#2e2514",
                      activeforeground=self.WARN, font=("Segoe UI", 8, "bold"),
-                     highlightbackground=self.WARN, highlightcolor=self.WARN)
+                     highlightbackground=self.WARN, highlightcolor=self.WARN, highlightthickness=2)
         idle = dict(bg=self.BTN_BG, fg=self.MUT, activebackground=self.BTN_ACTIVE_BG,
                     activeforeground=self.INFO_FG, font=("Segoe UI", 8),
-                    highlightbackground=self.LINE, highlightcolor=self.LINE)
-        self.btn_d_ro.config(**(ro_on if state is True else idle))
-        self.btn_d_rw.config(**(rw_on if state is False else idle))
+                    highlightbackground=self.LINE, highlightcolor=self.LINE, highlightthickness=1)
+        self.btn_d_ro.config(state="normal", text=("✔ " if state is True else "") + "D: yalnız oxu",
+                             **(ro_on if state is True else idle))
+        self.btn_d_rw.config(state="normal", text=("✔ " if state is False else "") + "D: yaz + oxu",
+                             **(rw_on if state is False else idle))
 
     def _poll_d(self):
         # Taymer YOXDUR: D: təkrar-təkrar yoxlananda disk "açılıb-bağlanırdı".
@@ -4348,30 +4823,38 @@ class App:
         return None
 
     def set_d_mode(self, readonly):
-        from tkinter import messagebox
+        if getattr(self, "_d_busy", False):
+            return   # əvvəlki keçid hələ bitməyib
         why = self._d_drive_ok()
         if why:
             messagebox.showwarning("A-SERVICE", why)
             return
-        label = ctypes.create_unicode_buffer(261)
-        ctypes.windll.kernel32.GetVolumeInformationW("D:\\", label, 261, None, None, None, None, 0)
-        free = ctypes.c_ulonglong()
-        total = ctypes.c_ulonglong()
-        ctypes.windll.kernel32.GetDiskFreeSpaceExW("D:\\", None, ctypes.byref(total), ctypes.byref(free))
-        mode = "YALNIZ OXU" if readonly else "YAZ + OXU"
-        if not messagebox.askyesno(
-                "A-SERVICE", f"D: ({label.value or 'adsız'}, {total.value / 1e9:.1f} GB) {mode} rejiminə keçirilsin?"):
-            return
+        self._d_busy = True
         self._busy = True
+        self._d_progress(readonly, 5)
         threading.Thread(target=self._apply_d_mode, args=(readonly,), daemon=True).start()
 
+    def _d_progress(self, readonly, pct, failed=False):
+        """Basılan düymədə faiz göstərir (hər iki düymə bu müddətdə bağlıdır)."""
+        btn = self.btn_d_ro if readonly else self.btn_d_rw
+        other = self.btn_d_rw if readonly else self.btn_d_ro
+        name = "D: yalnız oxu" if readonly else "D: yaz + oxu"
+        other.config(state="disabled")
+        text = f"{name} — alınmadı ⚠" if failed else f"{name} — {pct}%"
+        btn.config(state="disabled", text=text, bg="#2e2514", fg=self.WARN,
+                   highlightbackground=self.WARN, highlightcolor=self.WARN)
+
     def _apply_d_mode(self, readonly):
+        ui = lambda pct, failed=False: self.root.after(0, self._d_progress, readonly, pct, failed)
         attr = "set readonly" if readonly else "clear readonly"
         script = os.path.join(tempfile.gettempdir(), "dp_telefon_detektoru.txt")
         no_window = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        ok = False
         try:
+            ui(15)
             with open(script, "w") as f:
                 f.write(f"select volume D\nattributes volume {attr}\n")
+            ui(30)
             if ctypes.windll.shell32.IsUserAnAdmin():
                 subprocess.run(["diskpart", "/s", script], capture_output=True, creationflags=no_window)
             else:
@@ -4379,6 +4862,17 @@ class App:
                     ["powershell", "-NoProfile", "-Command",
                      f"Start-Process diskpart -ArgumentList '/s','\"{script}\"' -Verb RunAs -WindowStyle Hidden -Wait"],
                     creationflags=no_window)
+            ui(70)
+            # Həqiqətən keçdiyini yoxla (disk vəziyyəti bir az gec yenilənə bilər)
+            for i in range(20):
+                if self._d_readonly() is readonly:
+                    ok = True
+                    break
+                ui(min(99, 70 + i * 1))
+                time.sleep(0.5)
+            if ok:
+                ui(100)
+                time.sleep(0.4)
         except Exception as e:
             log_error("set_d_mode", e)
         finally:
@@ -4386,8 +4880,12 @@ class App:
                 os.remove(script)
             except Exception:
                 pass
-            self.root.after(0, self._refresh_d_buttons)
+            if not ok:
+                ui(0, True)
+                time.sleep(2.5)
+            self._d_busy = False
             self._busy = False
+            self.root.after(0, self._refresh_d_buttons)
 
     # ---- kopyalama ----
     def _to_clipboard(self, text):
@@ -4402,6 +4900,22 @@ class App:
         except tk.TclError:
             pass   # heç nə seçilməyib
         return "break"
+
+    def _learn_unknown(self):
+        """Son görünən naməlum USB cihazına ad ver — növbəti dəfə həmin adla tanınsın."""
+        from tkinter import simpledialog
+        vp = _vidpid(_LAST_UNKNOWN or "")
+        if not vp:
+            messagebox.showinfo("A-SERVICE", "Öyrədiləcək naməlum cihaz yoxdur.")
+            return
+        self._busy = True
+        try:
+            name = simpledialog.askstring("Öyrət", f"{vp} cihazı üçün ad (məs. Tecno KJ5):", parent=self.root)
+        finally:
+            self._busy = False
+        if name and name.strip():
+            learn_device(vp, name)
+            self.status_var.set(f"Öyrədildi: {vp} → {name.strip()}")
 
     def _copy_all(self):
         self._to_clipboard(self.text.get("1.0", "end-1c").strip())
@@ -4485,7 +4999,12 @@ class App:
     def on_remove(self, dev_id):
         self.root.after(0, self._remove_entry, dev_id)
 
+    def _is_phone_key(self, dev_id):
+        return dev_id == SAMSUNG_KEY or dev_id.startswith(("phone:", "mtp:", "chip:"))
+
     def _set_entry(self, dev_id, result):
+        if dev_id not in self._active and self._is_phone_key(dev_id):
+            play_sound(True)
         now = datetime.now().strftime("%H:%M:%S")
         if "\n" in result or dev_id == SAMSUNG_KEY or dev_id.startswith(("chip:", "phone:")):
             self._active[dev_id] = result      # olduğu kimi, vaxt və ✅ olmadan
@@ -4497,6 +5016,8 @@ class App:
 
     def _remove_entry(self, dev_id):
         if dev_id in self._active:
+            if self._is_phone_key(dev_id):
+                play_sound(False)
             del self._active[dev_id]
             self._render()
             self._apply_view()
@@ -4850,66 +5371,83 @@ def already_running() -> bool:
         return False
 
 
+AUTOSTART_TASK = "A-SERVICE"
+
+
 def _autostart_off_marker():
     return os.path.join(os.environ.get("APPDATA", ""), "A-SERVICE", "autostart_off")
 
 
 def _autostart_lnk():
+    """Köhnə versiyaların Startup qısayolu (admin EXE üçün işləmir — təmizlənir)."""
     return os.path.join(os.environ["APPDATA"], "Microsoft", "Windows",
                         "Start Menu", "Programs", "Startup", "TelefonDetektoru.lnk")
+
+
+def _schtasks(*args):
+    return subprocess.run(["schtasks", *args], capture_output=True, text=True,
+                          creationflags=_no_window())
+
+
+def _task_exists() -> bool:
+    try:
+        return _schtasks("/Query", "/TN", AUTOSTART_TASK).returncode == 0
+    except Exception:
+        return False
 
 
 def autostart_enabled() -> bool:
     return not os.path.exists(_autostart_off_marker())
 
 
+def _task_create(exe: str):
+    """Windows girişində UAC soruşmadan, yüksək hüquqla başlayan tapşırıq."""
+    r = _schtasks("/Create", "/TN", AUTOSTART_TASK, "/TR", f'"{exe}"', "/SC", "ONLOGON",
+                  "/RL", "HIGHEST", "/F")
+    if r.returncode != 0:
+        log_error("autostart_task_create", RuntimeError((r.stderr or r.stdout or "").strip()))
+
+
 def set_autostart(on: bool):
-    """İstifadəçi seçimi: açıq → marker silinir və qısayol yaradılır; bağlı → marker yazılır, qısayol silinir."""
+    """İstifadəçi seçimi: açıq → marker silinir, tapşırıq yaradılır; bağlı → marker yazılır, tapşırıq silinir."""
     try:
         marker = _autostart_off_marker()
         if on:
             if os.path.exists(marker):
                 os.remove(marker)
-            ensure_autostart()
+            ensure_autostart(force=True)
         else:
             os.makedirs(os.path.dirname(marker), exist_ok=True)
             open(marker, "w").close()
+            if _task_exists():
+                _schtasks("/Delete", "/TN", AUTOSTART_TASK, "/F")
             if os.path.exists(_autostart_lnk()):
                 os.remove(_autostart_lnk())
     except Exception as e:
         log_error("set_autostart", e)
 
 
-def ensure_autostart():
-    """Startup qısayolu həmişə EXE-nin İNDİKİ yerini göstərsin.
-    Qovluq başqa yerə köçürüləndə köhnə qısayol olmayan faylı açırdı və proqram
-    Windows açılanda işə düşmürdü. İndi EXE hər açılışda qısayolu öz yerinə
-    yönləndirir — yeni yerdən bir dəfə əl ilə açmaq kifayətdir.
-    İstifadəçi avto-başlatmanı söndürübsə toxunmur."""
+def ensure_autostart(force: bool = False):
+    """Avto-başlatma tapşırığı həmişə EXE-nin İNDİKİ yerini göstərsin (qovluq köçürülsə
+    yeni yerdən bir dəfə açmaq kifayətdir). İstifadəçi avto-başlatmanı söndürübsə
+    toxunmur. Proqram admin hüquqla işləyir, ona görə Startup qısayolu əvəzinə
+    Task Scheduler (ONLOGON + HIGHEST) işlədilir — UAC pəncərəsi çıxmır."""
     if not getattr(sys, "frozen", False):
-        return   # .py kimi işləyəndə Startup-a toxunma
+        return   # .py kimi işləyəndə toxunma
     if not autostart_enabled():
         return
     try:
         exe = os.path.abspath(sys.executable)
-        startup = os.path.dirname(_autostart_lnk())
-        lnk_path = _autostart_lnk()
-        import win32com.client
-        shell = win32com.client.Dispatch("WScript.Shell")
-        if os.path.exists(lnk_path):
-            old = shell.CreateShortcut(lnk_path)
-            if os.path.normcase(old.TargetPath or "") == os.path.normcase(exe) and \
-                    os.path.normcase(old.WorkingDirectory or "") == \
-                    os.path.normcase(os.path.dirname(exe)):
-                return
-            # köhnə qısayolun içində əvvəlki ünvan qala bilər — silib təzəsini yarat
-            os.remove(lnk_path)
-        os.makedirs(startup, exist_ok=True)
-        lnk = shell.CreateShortcut(lnk_path)
-        lnk.TargetPath = exe
-        lnk.WorkingDirectory = os.path.dirname(exe)
-        lnk.IconLocation = exe + ",0"
-        lnk.Save()
+        try:
+            if os.path.exists(_autostart_lnk()):
+                os.remove(_autostart_lnk())   # köhnə qısayol (admin EXE-ni açmır)
+        except Exception:
+            pass
+        if not force:
+            q = _schtasks("/Query", "/TN", AUTOSTART_TASK, "/XML")
+            if q.returncode == 0 and os.path.normcase(exe) in os.path.normcase(q.stdout):
+                return   # artıq düzgündür
+        _task_create(exe)
     except Exception as e:
         log_error("ensure_autostart", e)
 
@@ -4926,6 +5464,7 @@ def main():
         except Exception:
             pass
         return
+    cleanup_old_logs()
     ensure_autostart()
     root = tk.Tk()
     root.withdraw()          # sürücü yoxlaması bitənə qədər pəncərəni gizlə
