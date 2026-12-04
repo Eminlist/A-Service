@@ -5236,7 +5236,6 @@ class App:
         imei_row = tk.Frame(self.full, bg=self.BG)
         imei_row.pack(fill="x", padx=6, pady=(6, 0))
         self._tile(imei_row, "Qeydiyyat yoxla (my.gov.az)", self.check_imei).pack(fill="x")
-        self._tile(imei_row, "Hesabat saxla (TXT)", self.save_report).pack(fill="x", pady=(3, 0))
 
         # Status: kiçik "pill"-lər (MTP / Fastboot / Baza). Keçici mesajlar
         # (Reboot edilir..., Baza nəticəsi) tək tutqun sətir kimi görünür.
@@ -5288,7 +5287,6 @@ class App:
         self.copy_menu.add_command(label="Kopyala", command=self._copy_selection)
         self.copy_menu.add_command(label="Hamısını kopyala", command=self._copy_all)
         self.copy_menu.add_command(label="Yalnız IMEI-ləri kopyala", command=self._copy_imeis)
-        self.copy_menu.add_command(label="Hesabat saxla (TXT)…", command=self.save_report)
         self.copy_menu.add_command(label="Naməlum cihazı öyrət…", command=self._learn_unknown)
         self.text.bind("<Button-3>", self._show_copy_menu)
 
@@ -5950,38 +5948,6 @@ class App:
             self.status_var.set("IMEI kopyalandı: " + ", ".join(imeis))
         else:
             self.status_var.set("IMEI tapılmadı")
-
-    def save_report(self):
-        """Hazırkı telefon məlumatını tarix + təmirçi qeydi ilə TXT faylına yazır
-        (DB/Hesabatlar). Müştəriyə vermək üçün."""
-        body = self._display_text().strip()
-        if not body:
-            self.status_var.set("Hesabat üçün telefon məlumatı yoxdur")
-            return
-        from tkinter import simpledialog
-        self._busy = True
-        try:
-            note = simpledialog.askstring("Hesabat", "Qeyd (müştəri / nasazlıq, boş ola bilər):",
-                                          parent=self.root)
-        finally:
-            self._busy = False
-        if note is None:
-            return
-        folder = os.path.join(_db_dir(), "Hesabatlar")
-        os.makedirs(folder, exist_ok=True)
-        now = datetime.now()
-        path = os.path.join(folder, now.strftime("%Y-%m-%d_%H%M%S") + ".txt")
-        n_today = sum(1 for t, _ in history_load() if t.startswith(now.strftime("%Y-%m-%d"))) + 1
-        head = f"A-SERVICE hesabatı · {now.strftime('%Y-%m-%d %H:%M')} · bu gün {n_today}-ci telefon\n"
-        if note.strip():
-            head += f"Qeyd : {note.strip()}\n"
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(head + "=" * 40 + "\n" + body + "\n")
-            self.status_var.set("Hesabat saxlanıldı: " + path)
-        except Exception as e:
-            log_error("save_report", e)
-            self.status_var.set("Hesabat yazılmadı")
 
     def _show_copy_menu(self, event):
         self._busy = True   # menyu açıq ikən pəncərə yığılmasın
