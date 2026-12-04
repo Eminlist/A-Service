@@ -4468,7 +4468,7 @@ class IPhoneWatcher(threading.Thread):
 GOV_LOGIN_URL = "https://mygovid.gov.az/auth/with-pin"
 GOV_SERVICE_URL = "https://my.gov.az/services/verification-of-imei-code-of-mobile-devices?serviceLabel=VOICOMD"
 GOV_CUSTOMS_URL = "https://e.customs.gov.az/cabinet/check-imei"
-_GOV_BAD_RE = re.compile(r"yoxdur|mövcud deyil|tapılmad|bloklan|qadağan|qeydiyyatsız", re.I)
+_GOV_BAD_RE = re.compile(r"yoxdur|mövcud deyil|tapılmad|bloklan|qadağan|qeydiyyatsız|olunmayıb", re.I)
 
 
 def _find_chrome():
@@ -4563,6 +4563,7 @@ class GovImeiChecker:
         self.cookie_file = os.path.join(_db_dir(), "gov_cookies.json")
         self.proc = None
         self.ws = None
+        self.port = 0
         self._id = 0
 
     # ---- Chrome idarəsi ----
@@ -4572,6 +4573,7 @@ class GovImeiChecker:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         sock.close()
+        self.port = port
         args = [self.chrome, f"--remote-debugging-port={port}", "--remote-allow-origins=*",
                 f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check",
                 "--mute-audio", "--window-size=520,760"]
@@ -4594,17 +4596,42 @@ class GovImeiChecker:
             time.sleep(0.4)
         raise RuntimeError("Chrome açılmadı")
 
+    def _kill_stale(self):
+        """Əvvəlki sessiyadan qalmış, bu profili tutan Chrome-ları bağlayır."""
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+                            "Where-Object { $_.CommandLine -like '*gov_chrome*' } | "
+                            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                           capture_output=True, creationflags=_no_window(), timeout=20)
+        except Exception:
+            pass
+
     def _kill(self):
+        # əvvəl nəzakətlə bağla ki, sessiya (localStorage/cookie) diskə yazılsın
+        if self.proc and self.proc.poll() is None:
+            try:
+                import urllib.request
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/version", timeout=3) as r:
+                    bws = _MiniWS(json.loads(r.read().decode())["webSocketDebuggerUrl"])
+                bws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+                bws.close()
+            except Exception:
+                pass
+            for _ in range(25):
+                if self.proc.poll() is not None:
+                    break
+                time.sleep(0.4)
         if self.ws:
             self.ws.close()
             self.ws = None
-        if self.proc:
+        if self.proc and self.proc.poll() is None:
             try:
                 subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
                                capture_output=True, creationflags=_no_window(), timeout=10)
             except Exception:
                 pass
-            self.proc = None
+        self.proc = None
         time.sleep(0.6)
 
     def _cmd(self, method, params=None):
@@ -4684,7 +4711,7 @@ class GovImeiChecker:
     _CAPTCHA_JS = ("!!document.querySelector('iframe[src*=recaptcha],iframe[src*=hcaptcha],"
                    ".g-recaptcha,.h-captcha,[class*=captcha],[id*=captcha]')")
 
-    def _submit(self, imei, keywords, visible):
+    def _submit(self, imei, keywords, visible, loose=False):
         """İMEI-ni yazır, düyməni basır, cavab mətnini qaytarır. (mətn | None)"""
         end = time.time() + 25
         while time.time() < end:
@@ -4694,6 +4721,7 @@ class GovImeiChecker:
         else:
             return None
         before = self._js(self._TEXT_JS) or ""
+        self._before = before
         time.sleep(0.5)
         self._js(self._CLICK_JS)
         limit = 240 if visible else 25   # captcha görünən pəncərədə insan üçün vaxt
@@ -4703,9 +4731,41 @@ class GovImeiChecker:
             text = self._js(self._TEXT_JS) or ""
             if text != before and any(re.search(k, text, re.I) for k in keywords):
                 return text
+            if loose and text != before:      # naməlum cavab: mətn dəyişib və 2 saniyə sabit qalıb
+                time.sleep(2)
+                if (self._js(self._TEXT_JS) or "") == text:
+                    return text
             if not visible and self._js(self._CAPTCHA_JS):
                 raise _GovCaptcha()
         return None
+
+    def _new_lines(self, text):
+        old = set((getattr(self, "_before", "") or "").splitlines())
+        new = [l.strip() for l in (text or "").splitlines() if l.strip() and l not in old]
+        return " · ".join(l[:90] for l in new[:3]) or None
+
+    def _dump_debug(self):
+        """Cavab oxunmayanda səhifənin quruluşunu fayla yazır (səhvi düzəltmək üçün)."""
+        try:
+            info = self._js("[].map.call(document.querySelectorAll('input,button,select,textarea'),function(e){"
+                            "return e.tagName+':'+e.type+':'+e.name+':'+(e.innerText||e.value||'').slice(0,30)"
+                            "+':'+(e.offsetParent!==null)}).join('\\n')")
+            with open(os.path.join(_db_dir(), "gov_debug.txt"), "w", encoding="utf-8") as f:
+                f.write(f"URL: {self._js('location.href')}\n\nELEMENTLƏR:\n{info}\n\nMƏTN:\n"
+                        f"{(self._js(self._TEXT_JS) or '')[:3000]}\n")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _decl_short(text):
+        if not text:
+            return None
+        low = text.lower()
+        if re.search(r"deyil|tapılmad|yoxdur|mövcud olmay", low):
+            return "olunmayıb"
+        if "mövcuddur" in low:
+            return "olunub"
+        return text[:60]
 
     @staticmethod
     def _pick(text, keywords, maxn=3):
@@ -4716,22 +4776,30 @@ class GovImeiChecker:
 
     # ---- ictimai API ----
     def login(self, on_status):
-        """Görünən Chrome-da giriş. İstifadəçi giriş edəndə pəncərə bağlanır."""
+        """Görünən Chrome-da giriş. Giriş olandan sonra pəncərə SİZ bağlayana qədər açıq qalır
+        (parolu Chrome-a saxlada bilərsiniz); bağlayanda yoxlama davam edir."""
         if not self.chrome:
             raise RuntimeError("Chrome tapılmadı")
         self._kill()
-        on_status("Giriş pəncərəsi açıldı — my.gov.az-a giriş edin")
+        self._kill_stale()
+        on_status("Chrome açıldı — giriş edin (parolu saxlaya bilərsiniz)")
         self._launch(GOV_LOGIN_URL, True)
-        end = time.time() + 300
+        ok = False
+        end = time.time() + 600
         try:
-            while time.time() < end:
+            while time.time() < end and self.proc.poll() is None:
                 time.sleep(1.5)
-                href = self._js("location.href") or ""
+                if ok:
+                    continue
+                try:
+                    href = self._js("location.href") or ""
+                except Exception:
+                    continue
                 if "mygovid.gov.az" in href and "/auth" not in href:
-                    time.sleep(2)
-                    self._save_cookies()       # giriş tamamlandı
-                    return True
-            return False
+                    ok = True
+                    self._save_cookies()
+                    on_status("Giriş olundu — parolu saxlayıb Chrome-u bağlayın, yoxlama davam edəcək")
+            return ok
         finally:
             self._kill()
 
@@ -4740,6 +4808,7 @@ class GovImeiChecker:
         if not self.chrome:
             raise RuntimeError("Chrome tapılmadı")
         self._kill()
+        self._kill_stale()
         on_status("Bəyan yoxlanır…")
         self._launch(GOV_CUSTOMS_URL, False)
         try:
@@ -4748,9 +4817,10 @@ class GovImeiChecker:
                 self._cmd("Network.enable")
                 self._goto(GOV_CUSTOMS_URL)
                 text = self._submit(imei, kw, False)
-                return self._pick(text, [r"bəyannamə", r"tapılmad"])
+                return self._decl_short(self._pick(text, [r"bəyannamə", r"tapılmad"]))
             except _GovCaptcha:
-                return self._visible_retry(imei, GOV_CUSTOMS_URL, kw, [r"bəyannamə", r"tapılmad"], on_status)
+                return self._decl_short(self._visible_retry(imei, GOV_CUSTOMS_URL, kw,
+                                                            [r"bəyannamə", r"tapılmad"], on_status))
         finally:
             self._kill()
 
@@ -4760,6 +4830,7 @@ class GovImeiChecker:
         if not self.chrome:
             raise RuntimeError("Chrome tapılmadı")
         self._kill()
+        self._kill_stale()
         on_status("Qeydiyyat yoxlanır…")
         self._launch(GOV_SERVICE_URL, False)
         try:
@@ -4785,10 +4856,15 @@ class GovImeiChecker:
                 return res
             kw = [r"qeydiyyat", r"bloklan", r"kredit", r"tapılmad", r"uyğun", r"mövcud", r"xəta"]
             try:
-                text = self._submit(imei, kw, False)
-                res["reg"] = self._pick(text, kw)
+                text = self._submit(imei, kw, False, loose=True)
             except _GovCaptcha:
+                text = None
                 res["reg"] = self._visible_retry(imei, GOV_SERVICE_URL, kw, kw, on_status)
+            if text is not None:
+                res["reg"] = self._pick(text, kw) or self._new_lines(text)
+            if not res["reg"]:
+                self._dump_debug()
+                res["note"] = "Cavab oxunmadı — diaqnostika: DB\\gov_debug.txt"
             self._save_cookies()
             return res
         finally:
@@ -5747,9 +5823,9 @@ class App:
             return f"{label}: {v}" + (" ⚠" if _GOV_BAD_RE.search(v) else "")
         extra = []
         if "decl" in r:
-            extra.append(line("Bəyan       ", r.get("decl")))
+            extra.append(line("Bəyan     ", r.get("decl")))
         if "reg" in r:
-            extra.append(line("Qeydiyyat  ", r.get("reg")))
+            extra.append(line("Qeydiyyat", r.get("reg")))
         if r.get("note"):
             extra.append(r["note"])
         return block + "\nİMEI yoxlama (rəsmi saytlar):\n  " + "\n  ".join(extra)
