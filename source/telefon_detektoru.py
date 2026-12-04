@@ -5283,6 +5283,7 @@ class App:
         self.text.bind("<Button-1>", lambda e: self.text.focus_set(), add="+")
         self.text.bind("<Control-c>", self._copy_selection)
         self.text.bind("<Control-C>", self._copy_selection)
+        self._start_hotkey()
         self.copy_menu = tk.Menu(root, tearoff=0)
         self.copy_menu.add_command(label="Kopyala", command=self._copy_selection)
         self.copy_menu.add_command(label="Hamısını kopyala", command=self._copy_all)
@@ -5921,6 +5922,27 @@ class App:
     def _copy_all(self):
         self._to_clipboard(self.text.get("1.0", "end-1c").strip())
 
+    def _start_hotkey(self):
+        """Ümumi qısayol Ctrl+Alt+C: başqa proqramdan da IMEI-ləri kopyalayır."""
+        if not hasattr(ctypes, "windll"):
+            return
+        from ctypes import wintypes
+        self._hotkey_ok = False
+
+        def loop():
+            u = ctypes.windll.user32
+            if not u.RegisterHotKey(None, 1, 0x0002 | 0x0001 | 0x4000, 0x43):   # Ctrl+Alt+C
+                return
+            self._hotkey_ok = True
+            msg = wintypes.MSG()
+            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x0312:   # WM_HOTKEY
+                    try:
+                        self.root.after(0, self._copy_imeis)
+                    except Exception:
+                        return
+        threading.Thread(target=loop, daemon=True).start()
+
     def _copy_imeis(self):
         imeis = list(dict.fromkeys(re.findall(r"IMEI(?: \d)?\s*:\s*(\d{15})", self._display_text())))
         if imeis:
@@ -5949,7 +5971,8 @@ class App:
         os.makedirs(folder, exist_ok=True)
         now = datetime.now()
         path = os.path.join(folder, now.strftime("%Y-%m-%d_%H%M%S") + ".txt")
-        head = f"A-SERVICE hesabatı · {now.strftime('%Y-%m-%d %H:%M')}\n"
+        n_today = sum(1 for t, _ in history_load() if t.startswith(now.strftime("%Y-%m-%d"))) + 1
+        head = f"A-SERVICE hesabatı · {now.strftime('%Y-%m-%d %H:%M')} · bu gün {n_today}-ci telefon\n"
         if note.strip():
             head += f"Qeyd : {note.strip()}\n"
         try:
