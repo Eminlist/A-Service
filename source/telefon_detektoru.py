@@ -31,6 +31,7 @@ Pəncərə ekranın sağ yuxarı küncündə açılır və "topmost" (həmişə 
 
 import os
 import re
+import json
 import sys
 import time
 import shutil
@@ -4440,6 +4441,354 @@ class IPhoneWatcher(threading.Thread):
 # İNTERFEYS (kiçik, sağ yuxarı küncdə pəncərə)
 # ---------------------------------------------------------------------
 
+# ======================================================================
+#  Rəsmi saytlarda İMEI yoxlaması (Chrome, arxa fonda)
+#  - Gömrük bəyanı: girişsiz. - my.gov.az: istifadəçi bir dəfə giriş edir.
+#  Chrome Chrome DevTools Protokolu ilə idarə olunur (əlavə paket yoxdur).
+#  Captcha avtomatik keçilmir: çıxsa görünən pəncərə açılır, istifadəçi həll edir.
+# ======================================================================
+GOV_LOGIN_URL = "https://mygovid.gov.az/auth/with-pin"
+GOV_SERVICE_URL = "https://my.gov.az/services/verification-of-imei-code-of-mobile-devices?serviceLabel=VOICOMD"
+GOV_CUSTOMS_URL = "https://e.customs.gov.az/cabinet/check-imei"
+_GOV_BAD_RE = re.compile(r"yoxdur|mövcud deyil|tapılmad|bloklan|qadağan|qeydiyyatsız", re.I)
+
+
+def _find_chrome():
+    for base in (os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"),
+                 os.environ.get("LOCALAPPDATA")):
+        if base:
+            p = os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+class _MiniWS:
+    """Minimal WebSocket müştərisi (yalnız Chrome DevTools üçün)."""
+
+    def __init__(self, url):
+        import base64
+        m = re.match(r"ws://([^:/]+):(\d+)(/.*)", url)
+        host, port, path = m.group(1), int(m.group(2)), m.group(3)
+        self.s = socket.create_connection((host, port), timeout=10)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                        f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.s.recv(4096)
+            if not chunk:
+                raise OSError("handshake")
+            buf += chunk
+        if b" 101 " not in buf.split(b"\r\n", 1)[0]:
+            raise OSError("ws handshake rədd")
+        self._buf = buf.split(b"\r\n\r\n", 1)[1]
+        self.s.settimeout(30)
+
+    def _read(self, n):
+        while len(self._buf) < n:
+            chunk = self.s.recv(65536)
+            if not chunk:
+                raise OSError("ws bağlandı")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def send(self, text):
+        data = text.encode("utf-8")
+        hdr = bytearray([0x81])
+        n = len(data)
+        if n < 126:
+            hdr.append(0x80 | n)
+        elif n < 65536:
+            hdr.append(0x80 | 126)
+            hdr += struct.pack(">H", n)
+        else:
+            hdr.append(0x80 | 127)
+            hdr += struct.pack(">Q", n)
+        mask = os.urandom(4)
+        hdr += mask
+        self.s.sendall(bytes(hdr) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def recv(self):
+        msg = b""
+        while True:
+            b1, b2 = self._read(2)
+            op, ln = b1 & 0x0F, b2 & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._read(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._read(8))[0]
+            payload = self._read(ln)
+            if op == 0x8:
+                raise OSError("ws close")
+            if op == 0x9:
+                continue
+            msg += payload
+            if b1 & 0x80:
+                return msg.decode("utf-8", "replace")
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+
+class GovImeiChecker:
+    """Chrome-u gizli (headless) açıb rəsmi saytlarda İMEI yoxlayır."""
+
+    def __init__(self):
+        self.chrome = _find_chrome()
+        self.profile = os.path.join(_db_dir(), "gov_chrome")
+        self.cookie_file = os.path.join(_db_dir(), "gov_cookies.json")
+        self.proc = None
+        self.ws = None
+        self._id = 0
+
+    # ---- Chrome idarəsi ----
+    def _launch(self, url, visible):
+        import urllib.request
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        args = [self.chrome, f"--remote-debugging-port={port}", "--remote-allow-origins=*",
+                f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check",
+                "--mute-audio", "--window-size=520,760"]
+        if not visible:
+            args += ["--headless=new", "--disable-gpu"]
+        args.append(url)
+        self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     creationflags=_no_window())
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=2) as r:
+                    tabs = json.loads(r.read().decode())
+                pages = [t for t in tabs if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+                if pages:
+                    self.ws = _MiniWS(pages[0]["webSocketDebuggerUrl"])
+                    return
+            except Exception:
+                pass
+            time.sleep(0.4)
+        raise RuntimeError("Chrome açılmadı")
+
+    def _kill(self):
+        if self.ws:
+            self.ws.close()
+            self.ws = None
+        if self.proc:
+            try:
+                subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
+                               capture_output=True, creationflags=_no_window(), timeout=10)
+            except Exception:
+                pass
+            self.proc = None
+        time.sleep(0.6)
+
+    def _cmd(self, method, params=None):
+        self._id += 1
+        my = self._id
+        self.ws.send(json.dumps({"id": my, "method": method, "params": params or {}}))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == my:
+                if "error" in msg:
+                    raise RuntimeError(msg["error"].get("message", "cdp"))
+                return msg.get("result", {})
+
+    def _js(self, code):
+        r = self._cmd("Runtime.evaluate", {"expression": code, "returnByValue": True,
+                                           "awaitPromise": False})
+        return r.get("result", {}).get("value")
+
+    def _goto(self, url):
+        self._cmd("Page.navigate", {"url": url})
+        end = time.time() + 25
+        while time.time() < end:
+            time.sleep(0.8)
+            try:
+                if self._js("document.readyState") == "complete":
+                    return
+            except Exception:
+                pass
+
+    # ---- sessiya (cookie) ----
+    def _save_cookies(self):
+        try:
+            cs = self._cmd("Network.getAllCookies").get("cookies", [])
+            keep = []
+            for c in cs:
+                if "gov.az" not in c.get("domain", ""):
+                    continue
+                if c.get("session") or c.get("expires", -1) <= 0:
+                    c["expires"] = time.time() + 7 * 86400   # sessiya cookie-ni saxlamaq üçün
+                keep.append({k: c[k] for k in ("name", "value", "domain", "path", "secure",
+                                                "httpOnly", "sameSite", "expires") if k in c})
+            if keep:
+                with open(self.cookie_file, "w", encoding="utf-8") as f:
+                    json.dump(keep, f)
+        except Exception:
+            pass
+
+    def _load_cookies(self):
+        try:
+            with open(self.cookie_file, encoding="utf-8") as f:
+                cs = json.load(f)
+            for c in cs:
+                self._cmd("Network.setCookie", c)
+        except Exception:
+            pass
+
+    # ---- səhifə əməliyyatları ----
+    _FILL_JS = """(function(v){
+      var i=document.querySelector('input[name="imei" i],input[placeholder*="imei" i],input[id*="imei" i],input[aria-label*="imei" i]')||[].slice.call(document.querySelectorAll('input[type=number],input[type=tel],input[type=text]')).filter(function(e){return e.name!=='az'&&!e.closest('header')&&!e.closest('footer')&&e.offsetParent!==null;})[0];
+      if(!i)return 'noinput';
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,v);
+      i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));
+      return 'ok';})(%s)"""
+    _CLICK_JS = """(function(){
+      var bs=[].slice.call(document.querySelectorAll('button,input[type=submit],a.btn'));
+      var re=/yoxla|davam|göndər|axtar|sorğu|təsdiq/i;
+      for(var k=0;k<bs.length;k++){var b=bs[k];var t=(b.innerText||b.value||'');
+        if(re.test(t)&&!b.disabled){b.click();return 'clicked';}}
+      var f=document.querySelector('form');if(f){f.requestSubmit?f.requestSubmit():f.submit();return 'form';}
+      return 'nobtn';})()"""
+    _APPLY_JS = ("(function(){var b=[].slice.call(document.querySelectorAll('button,a')).filter(function(e){"
+                 "return (e.innerText||'').toLocaleLowerCase('az').indexOf('müraciət et')>=0;})[0];"
+                 "if(b){b.click();return 1;}return 0;})()")
+    _HAS_INPUT_JS = ("!![].slice.call(document.querySelectorAll('input[name=\"imei\" i],input[placeholder*=\"imei\" i],"
+                     "input[type=number],input[type=tel]')).filter(function(e){return e.offsetParent!==null;})[0]")
+    _TEXT_JS = "document.body?document.body.innerText:''"
+    _CAPTCHA_JS = ("!!document.querySelector('iframe[src*=recaptcha],iframe[src*=hcaptcha],"
+                   ".g-recaptcha,.h-captcha,[class*=captcha],[id*=captcha]')")
+
+    def _submit(self, imei, keywords, visible):
+        """İMEI-ni yazır, düyməni basır, cavab mətnini qaytarır. (mətn | None)"""
+        end = time.time() + 25
+        while time.time() < end:
+            if self._js(self._FILL_JS % json.dumps(imei)) == "ok":
+                break
+            time.sleep(0.8)
+        else:
+            return None
+        before = self._js(self._TEXT_JS) or ""
+        time.sleep(0.5)
+        self._js(self._CLICK_JS)
+        limit = 240 if visible else 25   # captcha görünən pəncərədə insan üçün vaxt
+        end = time.time() + limit
+        while time.time() < end:
+            time.sleep(1.0)
+            text = self._js(self._TEXT_JS) or ""
+            if text != before and any(re.search(k, text, re.I) for k in keywords):
+                return text
+            if not visible and self._js(self._CAPTCHA_JS):
+                raise _GovCaptcha()
+        return None
+
+    @staticmethod
+    def _pick(text, keywords, maxn=3):
+        lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+        out = [l for l in lines if any(re.search(k, l, re.I) for k in keywords)]
+        out = [l[:110] for l in out][:maxn]
+        return " · ".join(out) if out else None
+
+    # ---- ictimai API ----
+    def login(self, on_status):
+        """Görünən Chrome-da giriş. İstifadəçi giriş edəndə pəncərə bağlanır."""
+        if not self.chrome:
+            raise RuntimeError("Chrome tapılmadı")
+        self._kill()
+        on_status("Giriş pəncərəsi açıldı — my.gov.az-a giriş edin")
+        self._launch(GOV_LOGIN_URL, True)
+        end = time.time() + 300
+        try:
+            while time.time() < end:
+                time.sleep(1.5)
+                href = self._js("location.href") or ""
+                if "mygovid.gov.az" in href and "/auth" not in href:
+                    time.sleep(2)
+                    self._save_cookies()       # giriş tamamlandı
+                    return True
+            return False
+        finally:
+            self._kill()
+
+    def check(self, imei, on_status):
+        """{'decl': str|None, 'reg': str|None, 'need_login': bool, 'captcha': bool}"""
+        res = {"decl": None, "reg": None, "need_login": False}
+        if not self.chrome:
+            raise RuntimeError("Chrome tapılmadı")
+        self._kill()
+        on_status("Bəyan yoxlanır…")
+        self._launch(GOV_CUSTOMS_URL, False)
+        try:
+            try:
+                self._cmd("Network.enable")
+                self._goto(GOV_CUSTOMS_URL)
+                kw = [r"bəyannamə", r"tapılmad", r"mövcud"]
+                text = self._submit(imei, kw, False)
+                res["decl"] = self._pick(text, [r"bəyannamə", r"tapılmad"])
+            except _GovCaptcha:
+                res["decl"] = self._visible_retry(imei, GOV_CUSTOMS_URL, [r"bəyannamə", r"tapılmad", r"mövcud"],
+                                                  [r"bəyannamə", r"tapılmad"], on_status)
+            on_status("Qeydiyyat yoxlanır…")
+            self._load_cookies()
+            self._goto(GOV_SERVICE_URL)
+            end = time.time() + 25
+            tick = 0
+            while time.time() < end:
+                time.sleep(1.0)
+                href = self._js("location.href") or ""
+                if ("mygovid" in href or "/auth" in href
+                        or "hesaba daxil olun" in (self._js(self._TEXT_JS) or "").lower()):
+                    res["need_login"] = True
+                    return res
+                if self._js(self._HAS_INPUT_JS):
+                    break
+                if tick % 3 == 0:
+                    self._js(self._APPLY_JS)   # "MÜRACİƏT ET" (səhifə hazır olana qədər təkrar)
+                tick += 1
+            else:
+                res["note"] = "my.gov.az formu tapılmadı"
+                return res
+            kw = [r"qeydiyyat", r"bloklan", r"kredit", r"tapılmad", r"uyğun", r"mövcud", r"xəta"]
+            try:
+                text = self._submit(imei, kw, False)
+                res["reg"] = self._pick(text, kw)
+            except _GovCaptcha:
+                res["reg"] = self._visible_retry(imei, GOV_SERVICE_URL, kw, kw, on_status)
+            self._save_cookies()
+            return res
+        finally:
+            self._kill()
+
+    def _visible_retry(self, imei, url, kw, pick_kw, on_status):
+        on_status("Captcha çıxdı — açılan Chrome pəncərəsində həll edin")
+        try:
+            self._save_cookies()
+        except Exception:
+            pass
+        self._kill()
+        self._launch(url, True)
+        self._cmd("Network.enable")
+        self._load_cookies()
+        self._goto(url)
+        text = self._submit(imei, kw, True)
+        return self._pick(text, pick_kw)
+
+    def close(self):
+        self._kill()
+
+
+class _GovCaptcha(Exception):
+    pass
+
+
+
 class App:
     BG = "#16181d"          # dərin tünd fon
     FG = "#4fd1c0"          # firuzəyi vurğu
@@ -4571,7 +4920,7 @@ class App:
 
         imei_row = tk.Frame(self.full, bg=self.BG)
         imei_row.pack(fill="x", padx=6, pady=(6, 0))
-        self._tile(imei_row, "İMEI yoxla (qeydiyyat · bəyan)", self.check_imei).pack(fill="x")
+        self._tile(imei_row, "İMEI yoxla (qeydiyyat · bəyan) — arxa fonda", self.check_imei).pack(fill="x")
 
         # Status: kiçik "pill"-lər (MTP / Fastboot / Baza). Keçici mesajlar
         # (Reboot edilir..., Baza nəticəsi) tək tutqun sətir kimi görünür.
@@ -4622,6 +4971,11 @@ class App:
 
         # Hazırda qoşulu olan cihazlar: dev_id -> göstərilən sətir
         self._active = {}
+        self._gov = GovImeiChecker()
+        self._gov_res = {}      # imei -> {'decl','reg','note'}
+        self._gov_busy = False
+        self._gov_prompted = False
+        self._gov_tried = set()
         self._render()
 
         self._wmi_status = ""
@@ -5026,18 +5380,53 @@ class App:
             ht.insert("end", "\n")
         ht.configure(state="disabled")
 
-    # ---- İMEI yoxla: IMEI kopyalanır, rəsmi səhifələr açılır (giriş istifadəçinin özü edir) ----
+    # ---- İMEI yoxla: Chrome ilə arxa fonda (bəyan girişsiz, qeydiyyat my.gov.az girişi ilə) ----
+    def _gov_auto(self, text):
+        m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", text or "")
+        if m and m.group(1) not in self._gov_tried and not self._gov_busy:
+            self._gov_tried.add(m.group(1))
+            self._gov_start(m.group(1), manual=False)
+
     def check_imei(self):
         m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", self._display_text())
         if not m:
             self.status_var.set("IMEI tapılmadı — telefon oxunmayıb")
             return
-        imei = m.group(1)
-        self._to_clipboard(imei)
-        import webbrowser
-        webbrowser.open("https://my.gov.az/services/verification-of-imei-code-of-mobile-devices?serviceLabel=VOICOMD")
-        webbrowser.open("https://e.customs.gov.az/cabinet/check-imei")
-        self.status_var.set(f"IMEI {imei} kopyalandı — səhifələrdə yapışdırın")
+        if self._gov_busy:
+            self.status_var.set("İMEI yoxlaması artıq gedir…")
+            return
+        self._gov_start(m.group(1), manual=True)
+
+    def _gov_start(self, imei, manual):
+        self._gov_busy = True
+        ui = lambda f: self.root.after(0, f)
+        status = lambda t: ui(lambda: self.status_var.set(t))
+
+        def work():
+            try:
+                res = self._gov.check(imei, status)
+                if res.get("need_login") and (manual or not self._gov_prompted):
+                    self._gov_prompted = True
+                    ok = self._gov.login(status)
+                    if ok:
+                        res = self._gov.check(imei, status)
+                    else:
+                        res["note"] = "my.gov.az girişi tamamlanmadı"
+                elif res.get("need_login"):
+                    res["note"] = "Giriş lazımdır — İMEI yoxla düyməsini basın"
+                self._gov_res[imei] = res
+            except Exception as e:
+                self._gov_res[imei] = {"note": f"Yoxlama alınmadı: {e}"}
+            finally:
+                self._gov_busy = False
+                ui(self._gov_done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _gov_done(self):
+        self.status_var.set("İMEI yoxlaması bitdi")
+        self._render()
+        self._apply_view()
 
     def toggle_sound(self):
         settings()["sound"] = not settings()["sound"]
@@ -5297,6 +5686,8 @@ class App:
         self._render()
         self._apply_view()
         self._refresh_status()
+        if self._is_phone_key(dev_id):
+            self._gov_auto(result)
 
     def _remove_entry(self, dev_id):
         if dev_id in self._active:
@@ -5310,7 +5701,22 @@ class App:
 
     def _display_text(self):
         # bloklar arasında boş sətir — bir neçə telefon qarışmasın
-        return "\n\n".join(self._active.values()) if self._active else self.EMPTY_MSG
+        if not self._active:
+            return self.EMPTY_MSG
+        return "\n\n".join(self._with_gov(v) for v in self._active.values())
+
+    def _with_gov(self, block):
+        m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", block)
+        r = self._gov_res.get(m.group(1)) if m else None
+        if not r:
+            return block
+        def line(label, v):
+            v = v or "oxunmadı"
+            return f"{label}: {v}" + (" ⚠" if _GOV_BAD_RE.search(v) else "")
+        extra = [line("Bəyan       ", r.get("decl")), line("Qeydiyyat  ", r.get("reg"))]
+        if r.get("note"):
+            extra.append(r["note"])
+        return block + "\nİMEI yoxlama (rəsmi saytlar):\n  " + "\n  ".join(extra)
 
     def _render(self):
         self.text.configure(state="normal")
@@ -5380,6 +5786,7 @@ class App:
         self.iphone_watcher.stop()
         self.mtp_watcher.stop()
         self.db_updater.stop()
+        self._gov.close()
         self.root.destroy()
 
 
