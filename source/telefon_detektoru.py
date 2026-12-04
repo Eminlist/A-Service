@@ -2673,13 +2673,30 @@ class MtpWatcher(threading.Thread):
             return
         self._last_poll = time.time()
         cur = {}
+        branded = {}
         devs = read_mtp_generic()
         for d in devs:
-            # Tanınan marka (moto/xiaomi/oppo...) onsuz da əsas izləyici ilə
+            # Adında marka olan telefon (moto/xiaomi/oppo...) əsas izləyici ilə
             # göstərilir (Kod/XT daxil) — burada ikiləşməsin deyə atla
-            if brand_group(d.get("name") or "") or brand_group(d.get("manufacturer") or ""):
+            if brand_group(d.get("name") or ""):
+                continue
+            # Ad markasızdır ("Mi 11 Lite"), amma istehsalçı məlumdur: əsas izləyici bunu
+            # tanımır, ona görə markanın ortaq blokuna yazırıq (ADB açılanda eyni blok yenilənir)
+            grp = brand_group(d.get("manufacturer") or "")
+            if grp in ("Samsung", "Apple"):
+                continue
+            if grp:
+                branded[d["id"]] = (grp, d.get("model") or d.get("name"))
                 continue
             cur["mtp:" + d["id"]] = self._format(d)
+        seen_b = getattr(self, "_branded_seen", {})
+        for dev_id, (grp, model) in branded.items():
+            if dev_id not in seen_b:
+                phone_publish(self.on_detect, grp, usb_model=model, usb_mode="MTP")
+        for dev_id, (grp, model) in seen_b.items():
+            if dev_id not in branded:
+                phone_drop(self.on_detect, self.on_remove, grp, usb=True)
+        self._branded_seen = branded
         for dev_id, block in cur.items():
             if self._seen.get(dev_id) != block:
                 self.on_detect(dev_id, block, "")
