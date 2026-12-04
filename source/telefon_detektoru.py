@@ -2343,6 +2343,10 @@ def adb_extras(serial, props):
            "echo @@IF; service call iphonesubinfo 3 i32 1 s16 com.android.shell 2>/dev/null; "
            "echo @@IA; service call iphonesubinfo 1 s16 com.android.shell 2>/dev/null; "
            "echo @@ID; service call iphonesubinfo 1 2>/dev/null; "
+           "echo @@TCH; getevent -p 2>/dev/null | grep -E 'name:' | head -20; "
+           "echo @@WST; dumpsys wifi 2>/dev/null | grep -m1 -E 'Wi-Fi is (enabled|disabled)'; "
+           "echo @@BTS; settings get global bluetooth_on 2>/dev/null; "
+           "echo @@VB; getprop ro.boot.verifiedbootstate; "
            "echo @@PKG; pm list packages 2>/dev/null")
     try:
         out = subprocess.run([ADB_EXE, "-s", serial, "shell", cmd], capture_output=True, text=True,
@@ -2407,6 +2411,22 @@ def adb_extras(serial, props):
             if kind:
                 r["storage"] += f" · {kind}"
             break
+
+    # --- toxunma paneli, Wi-Fi/BT, verified boot ---
+    for nm in re.findall(r'name:\s+"([^"]+)"', sec.get("TCH", "")):
+        if re.search(r"touch|_ts|ts$|tp|goodix|fts|synaptics|focaltech|himax|novatek|gt9", nm, re.I):
+            r["touch"] = nm
+            break
+    ws = re.search(r"Wi-Fi is (enabled|disabled)", sec.get("WST", ""))
+    bs = sec.get("BTS", "").strip()
+    if ws or bs in ("0", "1"):
+        r["radios"] = ", ".join(x for x in (
+            f"Wi-Fi {'açıq' if ws.group(1) == 'enabled' else 'bağlı'}" if ws else "",
+            f"Bluetooth {'açıq' if bs == '1' else 'bağlı'}" if bs in ("0", "1") else "") if x)
+    vb = sec.get("VB", "").strip().lower()
+    if vb in ("green", "yellow", "orange", "red"):
+        r["vboot"] = {"green": "green (orijinal, toxunulmayıb)", "yellow": "yellow (xüsusi açar)",
+                      "orange": "orange ⚠ (bootloader açıq)", "red": "red ⚠ (yoxlama uğursuz)"}[vb]
 
     # --- işləmə müddəti, RAM ---
     up = sec.get("UP", "").split()
@@ -3546,6 +3566,9 @@ def format_samsung_block(info: dict) -> str:
         f"Şarj : {extras.get('charge')}" if extras.get("charge") else None,
         f"USB ipucu : {extras.get('usb_hint')}" if extras.get("usb_hint") else None,
         f"RAM : {extras.get('ram')}" if extras.get("ram") else None,
+        f"Toxunma paneli : {extras.get('touch')}" if extras.get("touch") else None,
+        f"Wi-Fi/BT : {extras.get('radios')}" if extras.get("radios") else None,
+        f"Verified boot : {extras.get('vboot')}" if extras.get("vboot") else None,
         f"İşləmə müddəti : {extras.get('uptime')}" if extras.get("uptime") else None,
         f"IMEI yoxlaması : {extras.get('imei_warn')}" if extras.get("imei_warn") else None,
         f"Yaddaş : {extras.get('storage')}" if extras.get("storage") and not info.get("storage") else None,
