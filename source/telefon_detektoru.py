@@ -148,7 +148,13 @@ import tkinter.font as tkfont
 # Xəta baş verərsə, exe-nin yanında log faylına yazırıq ki, izlənilə bilsin
 # (--windowed rejimdə konsol olmadığı üçün başqa yolla xətanı görmək olmaz)
 _base_dir = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
-LOG_PATH = os.path.join(_base_dir, "telefon_detektoru_log.txt")
+# Program Files-a quraşdırılanda EXE-nin yanına yazmaq olmur → loglar LOCALAPPDATA-da
+_log_dir = os.path.join(os.environ.get("LOCALAPPDATA") or _base_dir, "A-SERVICE")
+try:
+    os.makedirs(_log_dir, exist_ok=True)
+except Exception:
+    _log_dir = _base_dir
+LOG_PATH = os.path.join(_log_dir, "telefon_detektoru_log.txt")
 
 
 LOG_MAX_BYTES = 1_000_000   # log bu ölçünü keçəndə .old-a köçürülür (sonsuz böyüməsin)
@@ -4033,6 +4039,17 @@ class App:
                                   highlightcolor=self.LINE, cursor="hand2", padx=6, pady=5)
         self.btn_d_rw.pack(side="left", expand=True, fill="x", padx=(3, 0))
 
+        # Avto-başlatma açar/bağlayıcı (Windows açılanda proqram özü başlasın)
+        a_row = tk.Frame(self.full, bg=self.BG)
+        a_row.pack(side="bottom", fill="x", padx=6, pady=(0, 3))
+        self.btn_auto = tk.Button(a_row, command=self.toggle_autostart,
+                                  font=("Segoe UI", 8), relief="flat", borderwidth=0,
+                                  highlightthickness=1, highlightbackground=self.LINE,
+                                  highlightcolor=self.LINE, cursor="hand2", padx=6, pady=5,
+                                  bg=self.BTN_BG, fg=self.MUT)
+        self.btn_auto.pack(fill="x")
+        self._refresh_auto_button()
+
         body = tk.Frame(self.full, bg=self.BG)
         body.pack(fill="both", expand=True, padx=6, pady=(2, 4))
 
@@ -4276,6 +4293,16 @@ class App:
                      font=("Segoe UI", 7), padx=6, pady=1,
                      highlightthickness=1, highlightbackground=self.LINE,
                      highlightcolor=self.LINE).pack(side="left", padx=(0, 5))
+
+    # ---- Avto-başlatma ----
+    def _refresh_auto_button(self):
+        on = autostart_enabled()
+        self.btn_auto.config(text="Avto-başlat: AÇIQ" if on else "Avto-başlat: BAĞLI",
+                             fg=self.ACCENT if on else self.MUT)
+
+    def toggle_autostart(self):
+        set_autostart(not autostart_enabled())
+        self._refresh_auto_button()
 
     # ---- D diski: yalnız oxu / yaz+oxu ----
     def _d_readonly(self):
@@ -4823,18 +4850,50 @@ def already_running() -> bool:
         return False
 
 
+def _autostart_off_marker():
+    return os.path.join(os.environ.get("APPDATA", ""), "A-SERVICE", "autostart_off")
+
+
+def _autostart_lnk():
+    return os.path.join(os.environ["APPDATA"], "Microsoft", "Windows",
+                        "Start Menu", "Programs", "Startup", "TelefonDetektoru.lnk")
+
+
+def autostart_enabled() -> bool:
+    return not os.path.exists(_autostart_off_marker())
+
+
+def set_autostart(on: bool):
+    """İstifadəçi seçimi: açıq → marker silinir və qısayol yaradılır; bağlı → marker yazılır, qısayol silinir."""
+    try:
+        marker = _autostart_off_marker()
+        if on:
+            if os.path.exists(marker):
+                os.remove(marker)
+            ensure_autostart()
+        else:
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            open(marker, "w").close()
+            if os.path.exists(_autostart_lnk()):
+                os.remove(_autostart_lnk())
+    except Exception as e:
+        log_error("set_autostart", e)
+
+
 def ensure_autostart():
     """Startup qısayolu həmişə EXE-nin İNDİKİ yerini göstərsin.
     Qovluq başqa yerə köçürüləndə köhnə qısayol olmayan faylı açırdı və proqram
     Windows açılanda işə düşmürdü. İndi EXE hər açılışda qısayolu öz yerinə
-    yönləndirir — yeni yerdən bir dəfə əl ilə açmaq kifayətdir."""
+    yönləndirir — yeni yerdən bir dəfə əl ilə açmaq kifayətdir.
+    İstifadəçi avto-başlatmanı söndürübsə toxunmur."""
     if not getattr(sys, "frozen", False):
         return   # .py kimi işləyəndə Startup-a toxunma
+    if not autostart_enabled():
+        return
     try:
         exe = os.path.abspath(sys.executable)
-        startup = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows",
-                               "Start Menu", "Programs", "Startup")
-        lnk_path = os.path.join(startup, "TelefonDetektoru.lnk")
+        startup = os.path.dirname(_autostart_lnk())
+        lnk_path = _autostart_lnk()
         import win32com.client
         shell = win32com.client.Dispatch("WScript.Shell")
         if os.path.exists(lnk_path):
