@@ -1991,6 +1991,192 @@ def adb_reboot() -> int:
     return n
 
 
+def adb_reboot_mode(mode: str) -> int:
+    """ADB (USB debugging) açıq Android-i seçilmiş rejimə salır: download (Samsung
+    Odin), bootloader (Fastboot), recovery. Sayı qaytarır."""
+    if not ADB_EXE or mode not in ("download", "bootloader", "recovery"):
+        return 0
+    n = 0
+    with _ADB_LOCK:
+        try:
+            out = subprocess.run([ADB_EXE, "devices"], capture_output=True, text=True,
+                                 timeout=6, creationflags=_no_window()).stdout
+            for ln in out.splitlines():
+                parts = ln.split()
+                if len(parts) >= 2 and parts[1] in ("device", "recovery", "sideload"):
+                    r = subprocess.run([ADB_EXE, "-s", parts[0], "reboot", mode], capture_output=True,
+                                       text=True, timeout=12, creationflags=_no_window())
+                    if r.returncode == 0:
+                        n += 1
+        except Exception as e:
+            log_error("adb_reboot_mode", e)
+        adb_release()
+    return n
+
+
+def fastboot_reboot_mode(mode: str) -> int:
+    """Fastboot-dakı cihazı bootloader-ə (yenidən) və ya recovery-yə salır."""
+    if not FASTBOOT_EXE or mode not in ("bootloader", "recovery"):
+        return 0
+    n = 0
+    try:
+        out = subprocess.run([FASTBOOT_EXE, "devices"], capture_output=True, text=True,
+                             timeout=6, creationflags=_no_window()).stdout
+        for ln in out.splitlines():
+            if ln.strip() and "fastboot" in ln.lower():
+                cmd = ["reboot-bootloader"] if mode == "bootloader" else ["reboot", "recovery"]
+                r = subprocess.run([FASTBOOT_EXE, "-s", ln.split()[0]] + cmd, capture_output=True,
+                                   text=True, timeout=12, creationflags=_no_window())
+                if r.returncode == 0:
+                    n += 1
+    except Exception as e:
+        log_error("fastboot_reboot_mode", e)
+    return n
+
+
+def iphone_reboot_mode(mode: str) -> int:
+    """Trust edilmiş iPhone-u yenidən başladır (restart) və ya Recovery rejiminə salır
+    (3uTools-un "Recovery rejiminə gir"i kimi; lockdown EnterRecovery)."""
+    import ssl
+    n = 0
+    for dev, udid in usbmux_devices().items():
+        rec = _lockdown_pairing(udid)
+        if not rec or "HostID" not in rec:
+            continue
+        s = None
+        cert_path = None
+        try:
+            s = socket.create_connection(USBMUXD_ADDR, timeout=8)
+            r = _usbmux_request(s, {"MessageType": "Connect", "DeviceID": dev,
+                                    "PortNumber": socket.htons(LOCKDOWN_PORT),
+                                    "ClientVersionString": "td", "ProgName": "TelefonDetektoru"})
+            if r.get("Number") != 0:
+                continue
+            _ld_send(s, {"Label": "TelefonDetektoru", "Request": "QueryType"})
+            _ld_recv(s)
+            sock = s
+            if mode == "recovery":
+                _ld_send(s, {"Label": "TelefonDetektoru", "Request": "StartSession",
+                             "HostID": rec["HostID"], "SystemBUID": rec.get("SystemBUID")})
+                ss = _ld_recv(s)
+                if ss.get("Error"):
+                    continue
+                if ss.get("EnableSessionSSL"):
+                    fd, cert_path = tempfile.mkstemp(suffix=".pem")
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(rec["HostCertificate"] + b"\n" + rec["HostPrivateKey"])
+                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    try:
+                        ctx.set_ciphers("DEFAULT@SECLEVEL=0")
+                    except Exception:
+                        pass
+                    ctx.load_cert_chain(cert_path)
+                    sock = ctx.wrap_socket(s, server_side=False)
+                _ld_send(sock, {"Label": "TelefonDetektoru", "Request": "EnterRecovery"})
+                resp = _ld_recv(sock)
+                log_at("iphone", f"EnterRecovery: {resp!r}")
+                if not resp.get("Error"):
+                    n += 1
+            else:
+                # normal yenidən başlama: diagnostics_relay Restart (SSL sessiya lazım)
+                n += _iphone_diag_restart(dev, rec)
+        except Exception as e:
+            log_error("iphone_reboot_mode", e)
+        finally:
+            try:
+                if s:
+                    s.close()
+            except Exception:
+                pass
+            if cert_path:
+                try:
+                    os.unlink(cert_path)
+                except Exception:
+                    pass
+    return n
+
+
+def _iphone_diag_restart(device_id, rec) -> int:
+    """diagnostics_relay "Restart" — iPhone-u normal yenidən başladır."""
+    import ssl
+    s = socket.create_connection(USBMUXD_ADDR, timeout=8)
+    cert_path = None
+    try:
+        r = _usbmux_request(s, {"MessageType": "Connect", "DeviceID": device_id,
+                                "PortNumber": socket.htons(LOCKDOWN_PORT),
+                                "ClientVersionString": "td", "ProgName": "TelefonDetektoru"})
+        if r.get("Number") != 0:
+            return 0
+        _ld_send(s, {"Label": "TelefonDetektoru", "Request": "QueryType"})
+        _ld_recv(s)
+        _ld_send(s, {"Label": "TelefonDetektoru", "Request": "StartSession",
+                     "HostID": rec["HostID"], "SystemBUID": rec.get("SystemBUID")})
+        ss = _ld_recv(s)
+        if ss.get("Error"):
+            return 0
+        fd, cert_path = tempfile.mkstemp(suffix=".pem")
+        with os.fdopen(fd, "wb") as f:
+            f.write(rec["HostCertificate"] + b"\n" + rec["HostPrivateKey"])
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            ctx.set_ciphers("DEFAULT@SECLEVEL=0")
+        except Exception:
+            pass
+        ctx.load_cert_chain(cert_path)
+        sock = ctx.wrap_socket(s, server_side=False) if ss.get("EnableSessionSSL") else s
+        _ld_send(sock, {"Label": "TelefonDetektoru", "Request": "StartService",
+                        "Service": "com.apple.mobile.diagnostics_relay"})
+        sv = _ld_recv(sock)
+        if not sv.get("Port"):
+            return 0
+        s2 = socket.create_connection(USBMUXD_ADDR, timeout=8)
+        try:
+            rr = _usbmux_request(s2, {"MessageType": "Connect", "DeviceID": device_id,
+                                      "PortNumber": socket.htons(sv["Port"]),
+                                      "ClientVersionString": "td", "ProgName": "TelefonDetektoru"})
+            if rr.get("Number") != 0:
+                return 0
+            c = ctx.wrap_socket(s2, server_side=False) if sv.get("EnableServiceSSL") else s2
+            _ld_send(c, {"Request": "Restart"})
+            resp = _ld_recv(c)
+            log_at("iphone", f"Restart: {resp!r}")
+            return 1 if resp.get("Status") == "Success" else 0
+        finally:
+            s2.close()
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+        if cert_path:
+            try:
+                os.unlink(cert_path)
+            except Exception:
+                pass
+
+
+def reboot_to(mode: str) -> str:
+    """Seçilmiş rejimə salır. mode: normal | download | bootloader | recovery."""
+    if mode == "normal":
+        # iPhone Trust edilibsə lockdown ilə, qalanı mövcud universal reboot ilə
+        if iphone_reboot_mode("normal"):
+            return "Yenidən başladılır ✓ (iPhone)"
+        return reboot_any_device()
+    if mode == "recovery" and iphone_reboot_mode("recovery"):
+        return "Recovery rejiminə salınır ✓ (iPhone)"
+    ab = adb_reboot_mode(mode)
+    if ab:
+        names = {"download": "Download", "bootloader": "Fastboot", "recovery": "Recovery"}
+        return f"{names[mode]} rejiminə salınır ✓"
+    if mode in ("bootloader", "recovery") and fastboot_reboot_mode(mode):
+        return "Rejimə salınır ✓ (Fastboot)"
+    return "Rejimə salmaq olmadı (ADB/USB debugging açıq olmalıdır)"
+
+
 def samsung_download_reboot() -> int:
     """Samsung Download (Odin) rejimindəki telefon(lar)ı normal rejimə qaytarır.
     Loke protokolu: ODIN→LOKE handshake → BeginSession (0x64/0x00) →
@@ -5994,8 +6180,51 @@ class App:
             log_error("open_task_manager", e)
 
     def exit_recovery(self):
-        """MODELDƏN ASILI OLMAYARAQ reboot: iPhone Recovery, Android Fastboot
-        (Xiaomi və s.), ADB — nə qoşulubsa onu normal rejimə qaytarır (fonda)."""
+        """Yenidən başlat düyməsi: hansı rejimə salınacağını soruşur."""
+        win = getattr(self, "win_mode", None)
+        if win is not None and win.winfo_exists():
+            win.lift()
+            return
+        win = self.win_mode = tk.Toplevel(self.root)
+        win.title("Yenidən başlat")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.configure(bg=self.BG)
+        win.geometry(f"+{max(0, self.root.winfo_x() - 240)}+{self.root.winfo_y() + 40}")
+        tk.Label(win, text="Hansı rejimə salınsın?", bg=self.BG, fg=self.ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
+        self._busy = True
+        win.protocol("WM_DELETE_WINDOW", lambda: self._close_mode_win())
+        for mode, txt in (("normal", "Normal (yenidən başlat)"),
+                          ("download", "Download rejimi (Samsung / Odin)"),
+                          ("bootloader", "Fastboot (Bootloader) rejimi"),
+                          ("recovery", "Recovery rejimi (Android / iPhone)")):
+            self._tile(win, txt, lambda m=mode: self._do_reboot_mode(m)).pack(fill="x", padx=10, pady=2)
+        self._tile(win, "Ləğv et", self._close_mode_win).pack(fill="x", padx=10, pady=(6, 10))
+
+    def _close_mode_win(self):
+        win = getattr(self, "win_mode", None)
+        if win is not None and win.winfo_exists():
+            win.destroy()
+        self._busy = False
+
+    def _do_reboot_mode(self, mode):
+        self._close_mode_win()
+
+        def work():
+            msg = "Reboot alınmadı"
+            try:
+                msg = reboot_to(mode)
+            except Exception as e:
+                log_error("reboot_to", e)
+            finally:
+                self.root.after(0, lambda: self.status_var.set(msg))
+                self.root.after(0, lambda: self.btn_exit_recovery.config(state="normal"))
+        self.btn_exit_recovery.config(state="disabled")
+        self.status_var.set("Rejimə salınır...")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _exit_recovery_old(self):
         def work():
             msg = "Reboot alınmadı"
             try:
