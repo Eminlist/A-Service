@@ -4651,12 +4651,12 @@ def _reg_parse(modal):
     m = re.search(r"cihaz\s+(.+?)\s+(?:tərəfindən müvəqqəti istifadəyə verilib|şirkətinin mülkiyyətindədir)", t, re.I)
     if m or "kredit" in low or "müvəqqəti istifadəyə" in low:
         firm = m.group(1).strip() if m else None
-        return "credit", f"Kredit -{firm}" if firm else "Kredit"
+        return "credit", firm or ""
     if re.search(r"keçirilməyib|keçməyib|qeydiyyatsız", low):
         r = re.search(r"rüsum\w*:?\s*([\d.,]+)\s*AZN", t, re.I)
-        return "unreg", f"Qeydiyyatsız -{r.group(1)} AZN" if r else "Qeydiyyatsız"
+        return "unreg", ""
     if "qeydiyyatdan keçib" in low:
-        return "ok", "Qeydiyyatlıdır"
+        return "ok", ""
     return None, None
 
 
