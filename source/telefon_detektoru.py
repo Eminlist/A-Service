@@ -3527,12 +3527,12 @@ def format_samsung_block(info: dict) -> str:
 
     android = info.get("android")
     patch = info.get("patch")
-    extras = {}
-    if not android or not patch:
-        adb = adb_samsung_props()
-        android = android or adb.get("android")
-        patch = patch or adb.get("patch")
-        extras = adb.get("extras") or {}
+    # ADB açıqdırsa ekstralar (IMEI 2, batareya və s.) HƏMİŞƏ oxunur — əvvəl
+    # AT-dan android/patch gələndə ADB atlanırdı və yalnız 1 IMEI görünürdü
+    adb = adb_samsung_props()
+    android = android or adb.get("android")
+    patch = patch or adb.get("patch")
+    extras = adb.get("extras") or {}
     # Hələ də yoxdursa, firmware kodundan il-ayı hesabla
     bit = samsung_bit(model, info.get("ap")) or ""
     imei = info.get("imei") or extras.get("imei")
