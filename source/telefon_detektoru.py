@@ -2245,6 +2245,142 @@ def samsung_download_reboot() -> int:
     return n
 
 
+_USB_SPEED_NAMES = {0: "USB 1.0 (Low)", 1: "USB 1.1 (Full)", 2: "USB 2.0 (High)", 3: "USB 3.0+ (Super)"}
+
+
+def usb_speed_for_serial(serial: str):
+    """Windows-un hub IOCTL-i ilə verilən ADB seriyasına uyğun USB portunun
+    danışıq sürətini oxuyur (2.0/3.0 və s.). Tapılmasa None."""
+    if not serial:
+        return None
+    try:
+        from ctypes import wintypes
+        cfgmgr32 = ctypes.windll.cfgmgr32
+        setupapi = ctypes.windll.setupapi
+        kernel32 = ctypes.windll.kernel32
+
+        class DEVPROPKEY(ctypes.Structure):
+            _fields_ = [("fmtid", ctypes.c_byte * 16), ("pid", wintypes.ULONG)]
+
+        import uuid as _uuid
+        g = _uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0")
+        DEVPKEY_Device_Address = DEVPROPKEY()
+        DEVPKEY_Device_Address.fmtid = (ctypes.c_byte * 16)(*g.bytes_le)
+        DEVPKEY_Device_Address.pid = 30
+
+        # Serialla bitən qoşulu USB devnode-unu tap (brend/VID-dən asılı olmadan)
+        length = wintypes.ULONG(0)
+        if cfgmgr32.CM_Get_Device_ID_List_SizeW(ctypes.byref(length), "USB",
+                                                 0x00000101) != 0:
+            return None
+        buf = ctypes.create_unicode_buffer(length.value)
+        if cfgmgr32.CM_Get_Device_ID_ListW("USB", buf, length, 0x00000101) != 0:
+            return None
+        dev_id = None
+        pos = 0
+        raw = buf[:]
+        for part in raw.split("\x00"):
+            if part and part.upper().endswith("\\" + serial.upper()):
+                dev_id = part
+                break
+        if not dev_id:
+            return None
+        devinst = wintypes.ULONG(0)
+        if cfgmgr32.CM_Locate_DevNodeW(ctypes.byref(devinst), dev_id, 0) != 0:
+            return None
+        propbuf = ctypes.create_string_buffer(8)
+        propsize = wintypes.ULONG(8)
+        proptype = wintypes.ULONG(0)
+        if cfgmgr32.CM_Get_DevNode_PropertyW(devinst, ctypes.byref(DEVPKEY_Device_Address),
+                                              ctypes.byref(proptype), propbuf,
+                                              ctypes.byref(propsize), 0) != 0:
+            return None
+        port = ctypes.cast(propbuf, ctypes.POINTER(wintypes.ULONG)).contents.value
+        parent = wintypes.ULONG(0)
+        if cfgmgr32.CM_Get_Parent(ctypes.byref(parent), devinst, 0) != 0:
+            return None
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                        ("Data3", wintypes.WORD), ("Data4", ctypes.c_byte * 8)]
+
+        hg = _uuid.UUID("f18a0e88-c30c-11d0-8815-00a0c906bed8")
+        f = hg.fields
+        guid = GUID(f[0], f[1], f[2], (ctypes.c_byte * 8)(*hg.bytes[8:]))
+
+        class SP_DEVICE_INTERFACE_DATA(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("InterfaceClassGuid", GUID),
+                        ("Flags", wintypes.DWORD), ("Reserved", ctypes.POINTER(wintypes.ULONG))]
+
+        class SP_DEVINFO_DATA(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("ClassGuid", GUID),
+                        ("DevInst", wintypes.DWORD), ("Reserved", ctypes.POINTER(wintypes.ULONG))]
+
+        hinfo = setupapi.SetupDiGetClassDevsW(ctypes.byref(guid), None, None, 0x12)
+        if hinfo in (0, -1):
+            return None
+        hub_path = None
+        try:
+            idx = 0
+            while True:
+                ifdata = SP_DEVICE_INTERFACE_DATA()
+                ifdata.cbSize = ctypes.sizeof(ifdata)
+                if not setupapi.SetupDiEnumDeviceInterfaces(hinfo, None, ctypes.byref(guid),
+                                                             idx, ctypes.byref(ifdata)):
+                    break
+                idx += 1
+                devdata = SP_DEVINFO_DATA()
+                devdata.cbSize = ctypes.sizeof(devdata)
+                needed = wintypes.DWORD(0)
+                setupapi.SetupDiGetDeviceInterfaceDetailW(hinfo, ctypes.byref(ifdata), None, 0,
+                                                           ctypes.byref(needed), ctypes.byref(devdata))
+                detbuf = ctypes.create_string_buffer(needed.value)
+                ctypes.cast(detbuf, ctypes.POINTER(wintypes.DWORD))[0] = 8
+                if not setupapi.SetupDiGetDeviceInterfaceDetailW(hinfo, ctypes.byref(ifdata), detbuf,
+                                                                 needed, ctypes.byref(needed),
+                                                                 ctypes.byref(devdata)):
+                    continue
+                if devdata.DevInst == parent.value:
+                    hub_path = ctypes.wstring_at(ctypes.addressof(detbuf) + 4)
+                    break
+        finally:
+            setupapi.SetupDiDestroyDeviceInfoList(hinfo)
+        if not hub_path:
+            return None
+
+        class USB_NODE_CONNECTION_INFORMATION_EX(ctypes.Structure):
+            _fields_ = [("ConnectionIndex", wintypes.ULONG),
+                        ("DeviceDescriptor", ctypes.c_byte * 18),
+                        ("CurrentConfigurationValue", ctypes.c_ubyte),
+                        ("Speed", ctypes.c_ubyte),
+                        ("DeviceIsHub", ctypes.c_ubyte),
+                        ("DeviceAddress", wintypes.USHORT),
+                        ("NumberOfOpenPipes", wintypes.ULONG),
+                        ("ConnectionStatus", wintypes.ULONG)]
+
+        h = kernel32.CreateFileW(hub_path, 0x40000000, 3, None, 3, 0, None)
+        if h in (0, -1):
+            return None
+        try:
+            info = USB_NODE_CONNECTION_INFORMATION_EX()
+            info.ConnectionIndex = port
+            outsize = ctypes.sizeof(info) + 64
+            outbuf = ctypes.create_string_buffer(outsize)
+            ctypes.memmove(outbuf, ctypes.byref(info), ctypes.sizeof(info))
+            bret = wintypes.DWORD(0)
+            ok = kernel32.DeviceIoControl(h, 0x220448, outbuf, outsize, outbuf, outsize,
+                                          ctypes.byref(bret), None)
+            if not ok:
+                return None
+            ctypes.memmove(ctypes.byref(info), outbuf, ctypes.sizeof(info))
+            return _USB_SPEED_NAMES.get(info.Speed)
+        finally:
+            kernel32.CloseHandle(h)
+    except Exception as e:
+        log_error("usb_speed_for_serial", e)
+        return None
+
+
 def _usb_ids_present() -> str:
     """Hazırda qoşulu bütün USB cihaz ID-lərini (VID/PID) TEZ qaytarır —
     subprocess yox, cfgmgr32 ilə ~50ms. Tapılmasa boş sətir."""
@@ -2676,6 +2812,10 @@ def adb_extras(serial, props):
         secs = int(float(up[0]))
         d, h = secs // 86400, secs % 86400 // 3600
         r["uptime"] = "🕜" + (f"{d} gün {h} saat" if d else f"{h} saat {secs % 3600 // 60} dəq")
+    spd = usb_speed_for_serial(serial)
+    if spd:
+        r["usb_speed"] = spd
+
     m = re.search(r"MemTotal:\s+(\d+)", sec.get("MEM", ""))
     if m:
         ram_gb = int(m.group(1)) / 1024 / 1024
@@ -3807,6 +3947,7 @@ def format_samsung_block(info: dict) -> str:
         f"Batareya : {extras.get('battery')}" if extras.get("battery") else None,
         f"Şarj : {extras.get('charge')}" if extras.get("charge") else None,
         f"USB ipucu : {extras.get('usb_hint')}" if extras.get("usb_hint") else None,
+        f"USB sürəti : {extras.get('usb_speed')}" if extras.get("usb_speed") else None,
         f"RAM : {extras.get('ram')}" if extras.get("ram") else None,
         f"Toxunma paneli : {extras.get('touch')}" if extras.get("touch") else None,
         f"Wi-Fi/BT : {extras.get('radios')}" if extras.get("radios") else None,
