@@ -2585,7 +2585,7 @@ def adb_extras(serial, props):
         chg.append(f"{int(kv['voltage']) / 1000:.2f} V")
     cur = sec.get("CUR", "").lstrip("-")
     if cur.isdigit():
-        ma = int(cur) / 1000 if int(cur) > 20000 else int(cur)   # µA və ya mA
+        ma = int(cur) / 1000 if int(cur) > 10000 else int(cur)   # µA və ya mA
         sign = "-" if sec.get("CUR", "").startswith("-") else "+"
         chg.append(f"{sign}{ma:.0f} mA")
     if chg:
