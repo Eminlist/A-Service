@@ -839,7 +839,20 @@ def history_load() -> list:
 
 def _is_bad(line: str) -> bool:
     """Xəbərdarlıq sətirləri (⚠) və köhnə yamaq qırmızı göstərilir."""
-    return "⚠" in line or "⏲" in line or "❌" in line or "🛑" in line or "⛔" in line or "☣" in line
+    return "⚠" in line or ("✘" in line and not line.startswith("Wi-Fi/BT"))
+
+
+# Rəngli emoji Tk-da yoxdur — sadə, başa düşülən işarələrlə əvəz olunur
+# (✔ yaşıl, ✘ qırmızı, ⚠ sarı; _render onları rəngləyir)
+_GLYPHS = (("✅", "✔"), ("❌", "✘"), ("⛔️", "✘"), ("⛔", "✘"), ("🛑", "✘"), ("⏲️", "⚠"), ("⏲", "⚠"),
+           ("🟢", "✔"), ("🔴", "✘"), ("🟡", "⚠"), ("💯", "✔"), ("💢", "✘"), ("🛡️", "✔"), ("🛡", "✔"),
+           ("☣️", "✘"), ("☣", "✘"), ("🔒", "✔"), ("🔓", "✘"), ("💾", ""), ("🕜", ""), ("✍️", "✘"))
+
+
+def plain_glyphs(text):
+    for a, b in _GLYPHS:
+        text = text.replace(a, b)
+    return text
 
 
 # Vurğu rəngləri: ad, tünd temada rəng, açıq temada rəng
@@ -5712,7 +5725,7 @@ class App:
 
     def check_imei(self):
         """Qeydiyyat: yalnız düyməyə basanda (IMEI 1 və IMEI 2 ayrıca)."""
-        imeis = list(dict.fromkeys(re.findall(r"IMEI(?: \d)?\s*:\s*(\d{15})", self._display_text())))
+        imeis = self._imeis()
         if not imeis:
             self.status_var.set("IMEI tapılmadı — telefon oxunmayıb")
             return
@@ -5942,7 +5955,7 @@ class App:
         threading.Thread(target=loop, daemon=True).start()
 
     def _copy_imeis(self):
-        imeis = list(dict.fromkeys(re.findall(r"IMEI(?: \d)?\s*:\s*(\d{15})", self._display_text())))
+        imeis = self._imeis()
         if imeis:
             self._to_clipboard("\n".join(imeis))
             self.status_var.set("IMEI kopyalandı: " + ", ".join(imeis))
@@ -6059,7 +6072,12 @@ class App:
         # bloklar arasında boş sətir — bir neçə telefon qarışmasın
         if not self._active:
             return self.EMPTY_MSG
-        return "\n\n".join(self._with_gov(self._fold_sensors(v)) for v in self._active.values())
+        return plain_glyphs("\n\n".join(self._with_gov(self._fold_sensors(v)) for v in self._active.values()))
+
+    def _imeis(self):
+        """Qoşulu telefonların IMEI-ləri (maskasız, xam mətndən)."""
+        raw = "\n".join(self._active.values())
+        return list(dict.fromkeys(re.findall(r"IMEI(?: \d)?\s*:\s*(\d{15})", raw)))
 
     def _with_gov(self, block):
         """IMEI sətirlərinə nəticə işarəsi, altlarına Bəyan/Qeydiyyat sətirləri."""
@@ -6130,7 +6148,13 @@ class App:
         self.text.insert("end", self._display_text() + "\n")
         self.text.tag_remove("bad", "1.0", "end")
         self.text.tag_remove("sens", "1.0", "end")
+        self.text.tag_configure("gok", foreground="#2ecc71")
+        self.text.tag_configure("gno", foreground=self.BAD)
+        self.text.tag_configure("gwarn", foreground="#e6a817")
         for i, line in enumerate(self._display_text().split("\n"), 1):
+            for mm in re.finditer(r"[✔✘⚠]", line):
+                tg = {"✔": "gok", "✘": "gno", "⚠": "gwarn"}[mm.group()]
+                self.text.tag_add(tg, f"{i}.{mm.start()}", f"{i}.{mm.end()}")
             if _is_bad(line):
                 self.text.tag_add("bad", f"{i}.0", f"{i}.end")
             if line.startswith("Sensor :") and line.rstrip().endswith(("▾", "▴")):

@@ -1,0 +1,20 @@
+﻿A-SERVICE - TELEFON AŞKARLAMA VƏ DİAQNOSTİKA PROQRAMI
+
+PROQRAM NƏ EDİR
+USB kabeli ilə kompüterə qoşulan telefonu avtomatik tanıyır və məlumatını bir pəncərədə göstərir: model, IMEI, Android/iOS versiyası, təhlükəsizlik yamağı (patch), batareya, yaddaş, bootloader, root vəziyyəti və s.
+
+İŞ PRİNSİPİ
+1. Proqram arxa planda USB cihazlarını izləyir. Telefon qoşulan kimi kiçik pəncərə açılır.
+2. Android: USB debugging (ADB) açıqdırsa, ətraflı məlumat oxunur. Samsung Download rejimi, Fastboot və Xiaomi/Spreadtrum rejimləri də tanınır.
+3. iPhone: Apple Mobile Device xidməti (iTunes və ya Apple Devices) ilə model, iOS, batareya sağlamlığı, SN, IMEI və Find My statusu oxunur (telefonda "Etibar et" seçilməlidir).
+4. IMEI yoxlaması: gömrük bəyanı və my.gov.az qeydiyyat statusu Chrome vasitəsilə yoxlanılır (rəsmi saytlardan, giriş məlumatı yalnız sizin kompüterinizdə qalır).
+5. Nəticələr sadə işarələrlə göstərilir: + normal, x problem, ! diqqət.
+
+QEYDLƏR
+- Proqram məlumatı əsasən oxuyur. Reboot kimi əməliyyatlar yalnız sizin düyməyə basmağınızla işləyir.
+- Məlumat bazası (DB) proqramla eyni qovluqda saxlanılır: tarixçə, model bazası və yoxlama nəticələri.
+- Proqram administrator hüquqla işləyir (USB və sürücü əməliyyatları üçün).
+- Windows ilə avtomatik başlama quraşdırma zamanı seçilir və proqramda da söndürülə bilər.
+
+QURAŞDIRMA
+Növbəti addımlarda quraşdırma qovluğunu, qısayolları və avtomatik başlamanı seçə bilərsiniz. Açıq A-SERVICE pəncərəsi varsa, quraşdırma onu bağlamağı soruşacaq.
