@@ -637,7 +637,7 @@ PHONE_FIELDS = [
 
 # Ekranda sıra: əvvəl əsas sahələr, sonra ətraflı (ayar bağlıdırsa "Ətraflı ▾"
 # altında gizlənir), sonra qalan hər şey. Etiketlər göstərilən adlardır.
-BASIC_LABELS = ["Model", "IMEI", "IMEI 1", "IMEI 2", "Bəyan", "Qeydiyyat", "Android version",
+BASIC_LABELS = ["Model", "Codename", "IMEI", "IMEI 1", "IMEI 2", "Bəyan", "Qeydiyyat", "Android version",
                 "Android", "Bit", "RAM", "Yaddaş", "Bootloader", "Root"]
 DETAIL_LABELS = ["Patch", "SIM", "BT MAC", "Batareya", "Şarj", "USB sürəti", "Touch Panel",
                  "Wi-Fi/BT", "Verified boot", "İşləyir", "Sensor", "Casus proqram"]
@@ -2159,7 +2159,7 @@ def adb_reboot() -> int:
 def adb_reboot_mode(mode: str) -> int:
     """ADB (USB debugging) açıq Android-i seçilmiş rejimə salır: download (Samsung
     Odin), bootloader (Fastboot), recovery. Sayı qaytarır."""
-    if not ADB_EXE or mode not in ("download", "bootloader", "recovery", "sideload"):
+    if not ADB_EXE or mode not in ("download", "bootloader", "recovery", "sideload", "poweroff"):
         return 0
     n = 0
     with _ADB_LOCK:
@@ -2169,7 +2169,8 @@ def adb_reboot_mode(mode: str) -> int:
             for ln in out.splitlines():
                 parts = ln.split()
                 if len(parts) >= 2 and parts[1] in ("device", "recovery", "sideload"):
-                    r = subprocess.run([ADB_EXE, "-s", parts[0], "reboot", mode], capture_output=True,
+                    args = ["-p"] if mode == "poweroff" else [mode]
+                    r = subprocess.run([ADB_EXE, "-s", parts[0], "reboot", *args], capture_output=True,
                                        text=True, timeout=12, creationflags=_no_window())
                     if r.returncode == 0:
                         n += 1
@@ -2181,7 +2182,7 @@ def adb_reboot_mode(mode: str) -> int:
 
 def fastboot_reboot_mode(mode: str) -> int:
     """Fastboot-dakı cihazı bootloader-ə (yenidən) və ya recovery-yə salır."""
-    if not FASTBOOT_EXE or mode not in ("bootloader", "recovery"):
+    if not FASTBOOT_EXE or mode not in ("bootloader", "recovery", "poweroff"):
         return 0
     n = 0
     try:
@@ -2189,7 +2190,10 @@ def fastboot_reboot_mode(mode: str) -> int:
                              timeout=6, creationflags=_no_window()).stdout
         for ln in out.splitlines():
             if ln.strip() and "fastboot" in ln.lower():
-                cmd = ["reboot-bootloader"] if mode == "bootloader" else ["reboot", "recovery"]
+                if mode == "poweroff":
+                    cmd = ["oem", "poweroff"]   # bütün cihazlar dəstəkləmir
+                else:
+                    cmd = ["reboot-bootloader"] if mode == "bootloader" else ["reboot", "recovery"]
                 r = subprocess.run([FASTBOOT_EXE, "-s", ln.split()[0]] + cmd, capture_output=True,
                                    text=True, timeout=12, creationflags=_no_window())
                 if r.returncode == 0:
@@ -2333,6 +2337,12 @@ def reboot_to(mode: str) -> str:
         return reboot_any_device()
     if mode == "recovery" and iphone_reboot_mode("recovery"):
         return "Recovery rejiminə salınır ✓ (iPhone)"
+    if mode == "poweroff":
+        if adb_reboot_mode("poweroff"):
+            return "Telefon söndürülür ✓ (ADB)"
+        if fastboot_reboot_mode("poweroff"):
+            return "Telefon söndürülür ✓ (Fastboot, oem poweroff)"
+        return "Söndürmək olmadı (ADB və ya Fastboot açıq olmalıdır)"
     ab = adb_reboot_mode(mode)
     if ab:
         names = {"download": "Download", "bootloader": "Fastboot", "recovery": "Recovery", "sideload": "Sideload"}
@@ -6449,7 +6459,7 @@ class App:
                     out = self._gov.check_reg(imeis, status)
                     if out.get("need_login"):
                         out = (self._gov.login_and_check(imeis, status)
-                               or {"regs": {}, "note": "my.gov.az girişi tamamlanmadı"})
+                               or {"regs": {}})
                     for im in imeis:
                         r = self._gov_res.setdefault(im, {})
                         r["reg_done"] = True
@@ -6748,7 +6758,8 @@ class App:
                           ("download", "Download rejimi (Samsung / Odin)"),
                           ("bootloader", "Fastboot (Bootloader) rejimi"),
                           ("recovery", "Recovery rejimi (Android / iPhone)"),
-                          ("sideload", "Sideload (Mi Assistant / ADB sideload)")):
+                          ("sideload", "Sideload (Mi Assistant / ADB sideload)"),
+                          ("poweroff", "Söndür (power off)")):
             self._tile(win, txt, lambda m=mode: self._do_reboot_mode(m)).pack(fill="x", padx=10, pady=2)
         self._tile(win, "Ləğv et", self._close_mode_win).pack(fill="x", padx=10, pady=(6, 10))
 
