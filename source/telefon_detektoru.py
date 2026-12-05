@@ -4098,6 +4098,7 @@ def adb_samsung_props():
                             pmap = {k: v.strip() for k, v in
                                     re.findall(r"^\[([^\]]+)\]:\s*\[(.*)\]\s*$", pr, re.M) if v.strip()}
                             result["extras"] = adb_extras(parts[0], pmap)
+                            result["abi"] = pmap.get("ro.product.cpu.abi")
                         except Exception as e:
                             log_error("adb_samsung_extras", e)
                         break
@@ -4134,7 +4135,9 @@ def format_samsung_block(info: dict) -> str:
     patch = patch or adb.get("patch")
     extras = adb.get("extras") or {}
     # Hələ də yoxdursa, firmware kodundan il-ayı hesabla
-    bit = samsung_bit(model, info.get("ap")) or ""
+    # Bit: ADB-dən CPU ABI-dən (arm64-v8a → 64). AP-nin hərfi binary versiyasıdır, bit deyil.
+    abi = adb.get("abi") or ""
+    bit = "64" if abi.startswith(("arm64", "x86_64")) else ("32" if abi.startswith("armeabi") else "")
     imei = info.get("imei") or extras.get("imei")
 
     sn = info.get("sn")
@@ -6011,6 +6014,8 @@ class App:
         self._wmi_status = ""
         self._fastboot_status = ""
         self._db_status = ModelDbUpdater._status()
+        # Model bazası ilk telefon gələnə qədər gözləmədən arxa planda yüklənsin
+        threading.Thread(target=_model_db, daemon=True).start()
 
         self.watcher = DeviceWatcher(self.on_detect, self.on_wmi_status, self.on_remove)
         self.watcher.start()
