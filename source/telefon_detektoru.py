@@ -4472,6 +4472,10 @@ class DeviceWatcher(threading.Thread):
                         for k in ("imei", "lock"):
                             if dc.get(k):
                                 m[k] = dc[k]
+                        # DEVCONINFO + VERSNAME-dən gələn Android/patch/SN əvvəl atılırdı
+                        for k in ("android", "patch", "sn"):
+                            if dc.get(k) and not m.get(k):
+                                m[k] = dc[k]
                 self.on_detect(SAMSUNG_KEY,
                                "\n\n".join(format_samsung_block(m) for m in phones),
                                "samsung")
