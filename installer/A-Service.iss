@@ -70,7 +70,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Run]
 ; Avto-başlatma: UAC soruşmayan Task Scheduler tapşırığı (proqram admin hüquqla işləyir)
 Filename: "schtasks.exe"; Parameters: "/Create /TN A-SERVICE /TR ""\""{app}\{#AppExe}\"""" /SC ONLOGON /RL HIGHEST /F"; Flags: runhidden; Tasks: autostart
-Filename: "{app}\{#AppExe}"; Description: "{#AppName} proqramını indi başlat"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "{#AppName} proqramını indi başlat"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [UninstallRun]
 Filename: "schtasks.exe"; Parameters: "/Delete /TN A-SERVICE /F"; Flags: runhidden; RunOnceId: "DelTask"
