@@ -12,3 +12,6 @@ platform-tools/
 out/
 
 source/DB/
+
+DB/
+unins*
