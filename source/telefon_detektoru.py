@@ -607,6 +607,8 @@ PHONE_FIELDS = [
     ("imei_warn", "IMEI yoxlaması"),
     ("activation", "Aktivləşmə"),
     ("root", "Root"),
+    ("jailbreak", "Jailbreak"),
+    ("os_latest", "Ən son iOS"),
     ("sensors", "Sensor"),
     ("spy", "Casus proqram"),
     ("ecid", "ECID"),
@@ -1103,6 +1105,35 @@ def apple_name_chip(ptype: str):
     name = hit[0] or IPHONE_NAMES.get(ptype) or IPAD_NAMES.get(ptype)
     chip = hit[1] or APPLE_CHIP.get(ptype)
     return name, chip
+
+
+IPSW_FW_URL = "https://api.ipsw.me/v4/device/{}?type=ipsw"
+_IPSW_SIGNED_CACHE = {}
+
+
+def latest_signed_ios(ptype: str):
+    """ptype (iPhone14,5) üçün ipsw.me-dən bu DƏQIQ modelə imzalanan ən son iOS
+    versiyasını qaytarır (əməliyyat üzrə keşlənir). Tapılmasa None."""
+    if not ptype:
+        return None
+    if ptype in _IPSW_SIGNED_CACHE:
+        return _IPSW_SIGNED_CACHE[ptype]
+    import json
+    import urllib.request
+    ver = None
+    try:
+        req = urllib.request.Request(IPSW_FW_URL.format(ptype),
+                                      headers={"User-Agent": "Mozilla/5.0 TelefonDetektoru"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for fw in data.get("firmwares", []):
+            if fw.get("signed"):
+                ver = fw.get("version")
+                break
+    except Exception as e:
+        log_error("latest_signed_ios", e)
+    _IPSW_SIGNED_CACHE[ptype] = ver
+    return ver
 
 
 def model_lookup(code):
@@ -1658,6 +1689,70 @@ def _ld_recv(sock):
     return plistlib.loads(_recv_exact(sock, n))
 
 
+JAILBREAK_BUNDLES = ("com.saurik.Cydia", "org.coolstar.SileoStore", "xyz.willy.Zebra",
+                      "com.opa334.TrollStore", "com.ex.substitute", "org.swift.chimera",
+                      "com.linusyang.jailbreakenabler", "com.ChISel.Sileo")
+
+
+def _iphone_jailbreak_check(device_id, lock_sock, rec):
+    """com.apple.mobile.installation_proxy ilə quraşdırılmış proqramları gəzib
+    məlum jailbreak proqramlarından (Cydia/Sileo/Zebra/TrollStore) biri varmı
+    yoxlayır. Tapılarsa True, tapılmazsa False, xidmət açılmazsa None."""
+    import ssl
+    _ld_send(lock_sock, {"Label": "TelefonDetektoru", "Request": "StartService",
+                         "Service": "com.apple.mobile.installation_proxy"})
+    r = _ld_recv(lock_sock)
+    if not r.get("Port"):
+        return None
+    s2 = socket.create_connection(USBMUXD_ADDR, timeout=8)
+    cert_path = None
+    try:
+        rr = _usbmux_request(s2, {"MessageType": "Connect", "DeviceID": device_id,
+                                  "PortNumber": socket.htons(r["Port"]),
+                                  "ClientVersionString": "td", "ProgName": "TelefonDetektoru"})
+        if rr.get("Number") != 0:
+            return None
+        c = s2
+        if r.get("EnableServiceSSL"):
+            fd, cert_path = tempfile.mkstemp(suffix=".pem")
+            with os.fdopen(fd, "wb") as f:
+                f.write(rec["HostCertificate"] + b"\n" + rec["HostPrivateKey"])
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            try:
+                ctx.set_ciphers("DEFAULT@SECLEVEL=0")
+            except Exception:
+                pass
+            ctx.load_cert_chain(cert_path)
+            c = ctx.wrap_socket(s2, server_side=False)
+        _ld_send(c, {"Command": "Browse", "ClientOptions": {"ApplicationType": "User"}})
+        found = False
+        for _ in range(200):   # Browse bir neçə mesajda gəlir, Complete-ə qədər
+            resp = _ld_recv(c)
+            if not resp:
+                break
+            for app in (resp.get("CurrentList") or []):
+                if app.get("CFBundleIdentifier") in JAILBREAK_BUNDLES:
+                    found = True
+            if resp.get("Status") == "Complete":
+                break
+        return found
+    except Exception as e:
+        log_error("iphone_jailbreak_check", e)
+        return None
+    finally:
+        try:
+            s2.close()
+        except Exception:
+            pass
+        if cert_path:
+            try:
+                os.unlink(cert_path)
+            except Exception:
+                pass
+
+
 def _iphone_battery_diag(device_id, lock_sock, rec, getval=None):
     """diagnostics_relay → IOPMPowerSource: dövr, dizayn və real tutum.
     Qaytarır {"cycles": int, "health": int(%)} (olan hissələr) və ya {}."""
@@ -1787,6 +1882,10 @@ def iphone_trusted_info(device_id, udid):
             extra.update(_iphone_battery_diag(device_id, sock, rec, getval=None) or {})
         except Exception as e:
             log_error("iphone_batt_diag", e)
+        try:   # jailbreak əlamətləri (installation_proxy, yalnız oxuma)
+            extra["jailbreak"] = _iphone_jailbreak_check(device_id, sock, rec)
+        except Exception as e:
+            log_error("iphone_jailbreak", e)
         return {
             "extra": extra,
             "find_my": fm if isinstance(fm, bool) else None,
@@ -2590,6 +2689,7 @@ def iphone_block_info(v: dict) -> dict:
     ecid = v.get("UniqueChipID")
     return {
         "model": f"{name} ({ptype})" if name else (ptype or "iPhone"),
+        "ptype": ptype,
         "cpu": chip,
         "os_label": "iOS",
         "os": v.get("HumanReadableProductVersionString") or v.get("ProductVersion"),
@@ -4982,6 +5082,13 @@ class IPhoneWatcher(threading.Thread):
         if tr.get("find_my") is not None:
             info["fmip"] = "AÇIQ ⚠ (iCloud kilidi VAR)" if tr["find_my"] \
                 else "SÖNÜLÜ ✓ (təmiz, kilid yoxdur)"
+        if ex.get("jailbreak") is not None:
+            info["jailbreak"] = "VAR ⚠ (Cydia/Sileo/TrollStore tapıldı)" if ex["jailbreak"] \
+                else "Yoxdur ✓"
+        latest = latest_signed_ios(info.get("ptype"))
+        cur = (info.get("os") or "").split()[0] if info.get("os") else None
+        if latest and cur:
+            info["os_latest"] = f"{latest} ✔ (ən son)" if cur == latest else f"{latest} ⚠ (yenilənməyib)"
         self._trusted.add(dev)
         self._info[dev] = info
         phone_publish(self.on_detect, self._group_for(dev), info=info)
