@@ -172,7 +172,7 @@ LOG_PATH = os.path.join(_log_dir, "telefon_detektoru_log.txt")
 # ---- İstifadəçi ayarları (settings.json). EXE yanında "portable.flag" faylı varsa
 # portativ rejim: ayarlar EXE yanında saxlanır, kompüterdə iz qalmır.
 _SETTINGS_DEFAULT = {"autoupdate": True, "sound": True, "hotkey": True, "lang": "az",
-                     "theme": "dark", "accent": "green", "detail": True}
+                     "theme": "dark", "accent": "green", "detail": True, "beyan": True}
 _settings_cache = None
 
 
@@ -612,6 +612,10 @@ PHONE_FIELDS = [
     ("battery", "Batareya"),
     ("charge", "Şarj"),
     ("usb_hint", "USB ipucu"),
+    ("usb_speed", "USB sürəti"),
+    ("touch", "Touch Panel"),
+    ("radios", "Wi-Fi/BT"),
+    ("vboot", "Verified boot"),
     ("storage", "Yaddaş"),
     ("region", "Region/Model №"),
     ("ram", "RAM"),
@@ -631,9 +635,55 @@ PHONE_FIELDS = [
     ("hint", "Qeyd"),           # MIDI/şarj rejimində model niyə yoxdur
 ]
 
-# "Ətraflı məlumat" ayarı bağlı olanda gizlənən texniki sahələr (əsaslar qalır)
-DETAIL_ONLY_FIELDS = {"codename", "patch", "build", "baseband", "sn", "wifi_mac", "bt_mac",
-                      "storage", "region", "ram", "uptime", "ecid", "bootloader"}
+# Ekranda sıra: əvvəl əsas sahələr, sonra ətraflı (ayar bağlıdırsa "Ətraflı ▾"
+# altında gizlənir), sonra qalan hər şey. Etiketlər göstərilən adlardır.
+BASIC_LABELS = ["Model", "IMEI", "IMEI 1", "IMEI 2", "Bəyan", "Qeydiyyat", "Android version",
+                "Android", "Bit", "RAM", "Yaddaş", "Bootloader", "Root"]
+DETAIL_LABELS = ["Patch", "SIM", "BT MAC", "Batareya", "Şarj", "USB sürəti", "Touch Panel",
+                 "Wi-Fi/BT", "Verified boot", "İşləyir", "Sensor", "Casus proqram"]
+DETAIL_TOGGLE = "Ətraflı"
+
+
+def _az_label(label):
+    """Tərcümə olunmuş etiketi (ru/en) Azərbaycanca açara qaytarır."""
+    for table in _LABELS_I18N.values():
+        for az, tr in table.items():
+            if tr == label:
+                return az
+    return label
+
+
+def arrange_block(block: str, show_all: bool, opened: bool) -> str:
+    """Telefon blokunu sabit sıraya düzür. show_all=False: yalnız əsas sahələr və
+    xəbərdarlıqlar, qalanı "Ətraflı ▾" altında (opened=True olanda açılır)."""
+    out = []
+    for phone in block.split("\n\n"):
+        items = []          # [(etiket, [sətirlər])] — "   • x" sətirləri əvvəlkinə aiddir
+        for line in phone.split("\n"):
+            if line.startswith(" ") and items:
+                items[-1][1].append(line)
+            else:
+                label = _az_label(line.split(" : ", 1)[0]) if " : " in line else ""
+                items.append((label, [line]))
+        if not any(lbl == "Model" for lbl, _ in items):
+            out.append(phone)
+            continue
+        alerts = [it for it in items if it[0] in ("", "Qeyd")]
+        basic = sorted((it for it in items if it[0] in BASIC_LABELS),
+                       key=lambda it: BASIC_LABELS.index(it[0]))
+        detail = sorted((it for it in items if it[0] in DETAIL_LABELS),
+                        key=lambda it: DETAIL_LABELS.index(it[0]))
+        rest = [it for it in items if it not in alerts and it not in basic and it not in detail]
+        lines = [l for it in basic + alerts for l in it[1]]
+        more = [l for it in detail + rest for l in it[1]]
+        if show_all:
+            lines += more
+        elif more:
+            lines.append(f"{DETAIL_TOGGLE} {'▴' if opened else '▾'}")
+            if opened:
+                lines += more
+        out.append("\n".join(lines))
+    return "\n\n".join(out)
 
 # Bloklar markaya görə birləşdirilir: KEYWORD_BRANDS-dəki ad → qrup
 _phones = {}                 # qrup → {"usb_model": str|None, "info": dict|None}
@@ -708,13 +758,10 @@ def format_phone_block(group: str, usb_model=None, info=None, usb_mode="MTP") ->
     if (info.get("mode") in ("MTP", "USB") and not info.get("imei") and not info.get("hint")
             and group not in ("Apple", "Samsung")):
         info["hint"] = "IMEI/ətraflı məlumat üçün ADB (USB debugging) lazımdır, ya da telefonda *#06# yığın"
-    show_detail = settings().get("detail", True)
     lines = []
     for key, label in PHONE_FIELDS:
         value = info.get(key)
         if not value:
-            continue
-        if not show_detail and key in DETAIL_ONLY_FIELDS:
             continue
         if key == "os":
             label = info.get("os_label") or "OS"
@@ -4123,7 +4170,7 @@ def format_samsung_block(info: dict) -> str:
         f"USB ipucu : {extras.get('usb_hint')}" if extras.get("usb_hint") else None,
         f"USB sürəti : {extras.get('usb_speed')}" if extras.get("usb_speed") else None,
         f"RAM : {extras.get('ram')}" if extras.get("ram") else None,
-        f"Toxunma paneli : {extras.get('touch')}" if extras.get("touch") else None,
+        f"Touch Panel : {extras.get('touch')}" if extras.get("touch") else None,
         f"Wi-Fi/BT : {extras.get('radios')}" if extras.get("radios") else None,
         f"Verified boot : {extras.get('vboot')}" if extras.get("vboot") else None,
         f"İşləyir : {extras.get('uptime')}" if extras.get("uptime") else None,
@@ -4159,6 +4206,13 @@ class DeviceWatcher(threading.Thread):
         # (oxuyarkən başqa telefon qoşulub) yenidən oxunur
         self._samsung_gen = 0
         self._samsung_done_gen = 0
+        # Gözətçi: oxuma yarımçıq qaldısa (port başqa proqramda, cavab gecikdi,
+        # CSC/Android gəlmədi) 10 s sonra özü yenidən oxuyur — ən çox 6 dəfə
+        self._samsung_workers = 0
+        self._samsung_incomplete = False
+        self._samsung_done_at = 0.0
+        self._samsung_autoretry = 0
+        self._samsung_wlock = threading.Lock()
         self._groups = {}   # 'chip:...' açarı → cihaz id-ləri
         self._phone_ids = {}       # marka qrupu → USB cihaz id-ləri
         self._phone_coded = set()  # model kodu tapılmış qruplar
@@ -4288,6 +4342,7 @@ class DeviceWatcher(threading.Thread):
                             if dev_id not in self._samsung_ids:
                                 self._samsung_ids.add(dev_id)
                                 self._samsung_gen += 1   # yeni cihaz → yenidən oxu
+                                self._samsung_autoretry = 0
                             if "SM-" in result or not self._samsung_fallback:
                                 self._samsung_fallback = result
                             continue
@@ -4365,6 +4420,13 @@ class DeviceWatcher(threading.Thread):
                         self._samsung_busy = True
                         threading.Thread(target=self._read_samsung,
                                          args=(self._samsung_gen,), daemon=True).start()
+                    elif (self._samsung_ids and not self._samsung_busy
+                          and self._samsung_workers == 0 and self._samsung_incomplete
+                          and self._samsung_autoretry < 6
+                          and time.time() - self._samsung_done_at > 10):
+                        self._samsung_autoretry += 1
+                        self._samsung_gen += 1
+                        log_at("GOZETCI", f"Samsung yarimciq oxundu - avtomatik tekrar #{self._samsung_autoretry}")
 
                     known = current
                     initial = False
@@ -4404,6 +4466,7 @@ class DeviceWatcher(threading.Thread):
         """'Yenilə' düyməsi: Samsung AT oxuması (CSC/Android/Patch) 30 saniyəlik
         pəncərədən sonra dayanıb qalmışdısa, nəsli artırıb yenidən başladır."""
         if self._samsung_ids:
+            self._samsung_autoretry = 0
             self._samsung_gen += 1
 
     def _read_samsung(self, gen):
@@ -4412,6 +4475,7 @@ class DeviceWatcher(threading.Thread):
         blokda (boş sətirlə ayrılmış) göstəririk. Hər port üçün DEVCONINFO tam
         məlumatı (Model/CSC/IMEI/SN/Bit) verir; MTP yalnız tək telefon üçün
         ehtiyatdır."""
+        self._samsung_incomplete = True     # tam oxunduğu təsdiqlənənə qədər
         try:
             # Download (Odin) rejimi — MTP yoxdur, DVIF ilə oxunur
             ports = self._find_samsung_ports()
@@ -4419,6 +4483,7 @@ class DeviceWatcher(threading.Thread):
             dl_ports = [p for p, pid in ports if pid == SAMSUNG_DOWNLOAD_PID]
             if dl_ports:
                 d = read_samsung_download(dl_ports[0])
+                self._samsung_incomplete = not d
                 self.on_detect(SAMSUNG_KEY,
                                format_samsung_block(d) if d else "Samsung Download rejimi",
                                "samsung")
@@ -4476,6 +4541,8 @@ class DeviceWatcher(threading.Thread):
                         for k in ("android", "patch", "sn"):
                             if dc.get(k) and not m.get(k):
                                 m[k] = dc[k]
+                    self._samsung_incomplete = any(
+                        not m.get("csc") or not m.get("android") for m in phones)
                 self.on_detect(SAMSUNG_KEY,
                                "\n\n".join(format_samsung_block(m) for m in phones),
                                "samsung")
@@ -4527,11 +4594,24 @@ class DeviceWatcher(threading.Thread):
                             republish()
                     time.sleep(1.0)
 
+            def run_worker(p):
+                try:
+                    csc_worker(p)
+                except Exception as e:
+                    log_error("csc_worker", e)
+                finally:
+                    with self._samsung_wlock:
+                        self._samsung_workers -= 1
+                        self._samsung_done_at = time.time()
+
+            with self._samsung_wlock:
+                self._samsung_workers += len(modem_ports)
             for p in modem_ports:
-                threading.Thread(target=csc_worker, args=(p,), daemon=True).start()
+                threading.Thread(target=run_worker, args=(p,), daemon=True).start()
         except Exception as e:
             log_error("_read_samsung", e)
         finally:
+            self._samsung_done_at = time.time()
             self._samsung_done_gen = gen
             self._samsung_busy = False
 
@@ -5889,6 +5969,11 @@ class App:
         self.text.tag_bind("sens", "<Button-1>", lambda e: self._toggle_sensors())
         self.text.tag_bind("sens", "<Enter>", lambda e: self.text.config(cursor="hand2"))
         self.text.tag_bind("sens", "<Leave>", lambda e: self.text.config(cursor=""))
+        self.text.tag_configure("detl", underline=True)
+        self.text.tag_bind("detl", "<Button-1>", lambda e: self._toggle_detail_open())
+        self.text.tag_bind("detl", "<Enter>", lambda e: self.text.config(cursor="hand2"))
+        self.text.tag_bind("detl", "<Leave>", lambda e: self.text.config(cursor=""))
+        self._detail_open = False
 
         # Mətni siçanla kopyalamaq: sürüşdürüb seç → sağ klik "Kopyala"
         # (və ya Ctrl+C); "Hamısını kopyala" bütün bloku götürür
@@ -6173,7 +6258,8 @@ class App:
         for k, label, on in (("autostart", "Avto-başlat", autostart_enabled()),
                              ("sound", "Səs", st["sound"]),
                              ("autoupdate", "Avto-baza yeniləmə", st["autoupdate"]),
-                             ("detail", "Ətraflı məlumat", st["detail"])):
+                             ("detail", "Ətraflı", st["detail"]),
+                             ("beyan", "Bəyan", st["beyan"])):
             btns[k].config(text=f"{label}: " + ("AÇIQ" if on else "BAĞLI"),
                            fg=self.ACCENT if on else self.MUT)
 
@@ -6191,10 +6277,16 @@ class App:
         tk.Label(win, text="Ayarlar", bg=self.BG, fg=self.ACCENT,
                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
         self._set_btns = {}
-        for key, cmd in (("autostart", self.toggle_autostart), ("sound", self.toggle_sound),
-                         ("autoupdate", self.toggle_autoupdate), ("detail", self.toggle_detail)):
-            b = self._tile(win, "", cmd)
-            b.pack(fill="x", padx=10, pady=2)
+        grid = tk.Frame(win, bg=self.BG)
+        grid.pack(fill="x", padx=10, pady=2)
+        grid.columnconfigure((0, 1), weight=1, uniform="set")
+        for n, (key, cmd) in enumerate((("autostart", self.toggle_autostart),
+                                        ("sound", self.toggle_sound),
+                                        ("autoupdate", self.toggle_autoupdate),
+                                        ("detail", self.toggle_detail),
+                                        ("beyan", self.toggle_beyan))):
+            b = self._tile(grid, "", cmd)
+            b.grid(row=n // 2, column=n % 2, sticky="ew", padx=2, pady=2)
             self._set_btns[key] = b
         row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(8, 2))
@@ -6211,7 +6303,12 @@ class App:
                            command=lambda k=key: self.set_theme(accent=k))
             sw._keep = True      # rəng nümunəsi temaya görə dəyişməsin
             sw.pack(side="left", padx=(6, 0))
-        self._tile(win, "Tarixçə", self.toggle_history).pack(fill="x", padx=10, pady=(8, 10))
+        row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(8, 10))
+        self._tile(row, "Tarixçə", self.toggle_history).pack(
+            side="left", expand=True, fill="x", padx=(0, 2))
+        self._tile(row, "Tarixçəni sil", self.clear_history).pack(
+            side="left", expand=True, fill="x", padx=(2, 0))
         self._hist_frame = None
         self._refresh_setting_buttons()
 
@@ -6322,6 +6419,8 @@ class App:
     # ---- İMEI yoxla: Chrome ilə arxa fonda (bəyan girişsiz, qeydiyyat my.gov.az girişi ilə) ----
     def _gov_auto(self, text):
         """Bəyan: telefon oxunanda avtomatik (gizli). Hər IMEI bir dəfə."""
+        if not settings().get("beyan", True):
+            return
         m = re.search(r"IMEI(?: 1)?\s*:\s*(\d{15})", text or "")
         if m and m.group(1) not in self._gov_tried:
             self._gov_tried.add(m.group(1))
@@ -6388,6 +6487,34 @@ class App:
         self._refresh_setting_buttons()
         self._render()
         self._apply_view()
+
+    def toggle_beyan(self):
+        settings()["beyan"] = not settings()["beyan"]
+        save_settings()
+        self._refresh_setting_buttons()
+        if settings()["beyan"]:
+            # yenidən açılanda qoşulu telefonların bəyanını yoxla
+            self._gov_tried.clear()
+            for k, v in list(self._active.items()):
+                if self._is_phone_key(k):
+                    self._gov_auto(v)
+        self._render()
+        self._apply_view()
+
+    def clear_history(self):
+        if not messagebox.askyesno("Tarixçəni sil",
+                                   "Bütün tarixçə həmişəlik silinsin? Bunu geri qaytarmaq olmaz.",
+                                   parent=self.win_set):
+            return
+        global _last_history
+        try:
+            open(_history_path(), "w", encoding="utf-8").close()
+            _last_history = None
+            self.status_var.set("Tarixçə silindi")
+        except Exception as e:
+            log_error("clear_history", e)
+            self.status_var.set(f"Tarixçə silinmədi: {e}")
+        self._fill_history()
 
     def toggle_full(self):
         """Qlobal qısayol (Ctrl+Alt+A): pəncərəni aç/bağla."""
@@ -6783,7 +6910,10 @@ class App:
         # bloklar arasında boş sətir — bir neçə telefon qarışmasın
         if not self._active:
             return self.EMPTY_MSG
-        return plain_glyphs("\n\n".join(self._with_gov(self._fold_sensors(v)) for v in self._active.values()))
+        show_all = settings().get("detail", True)
+        return plain_glyphs("\n\n".join(
+            arrange_block(self._with_gov(self._fold_sensors(v)), show_all, self._detail_open)
+            for v in self._active.values()))
 
     def _imeis(self):
         """Qoşulu telefonların IMEI-ləri (maskasız, xam mətndən)."""
@@ -6824,7 +6954,7 @@ class App:
         if first is None:
             return block
         extra = []
-        if "decl" in first:
+        if "decl" in first and settings().get("beyan", True):
             dv = first.get("decl")
             icon = "✅" if dv == "Olunub" else ("⛔️" if dv == "Olunmayıb" else "❔")
             extra.append(f"Bəyan : {icon}")
@@ -6853,12 +6983,17 @@ class App:
         self._sensors_open = not self._sensors_open
         self._render()
 
+    def _toggle_detail_open(self):
+        self._detail_open = not self._detail_open
+        self._render()
+
     def _render(self):
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", self._display_text() + "\n")
         self.text.tag_remove("bad", "1.0", "end")
         self.text.tag_remove("sens", "1.0", "end")
+        self.text.tag_remove("detl", "1.0", "end")
         self.text.tag_configure("gok", foreground="#2ecc71")
         self.text.tag_configure("gno", foreground=self.BAD)
         self.text.tag_configure("gwarn", foreground="#e6a817")
@@ -6870,6 +7005,8 @@ class App:
                 self.text.tag_add("bad", f"{i}.0", f"{i}.end")
             if line.startswith("Sensor :") and line.rstrip().endswith(("▾", "▴")):
                 self.text.tag_add("sens", f"{i}.0", f"{i}.end")
+            if line in (f"{DETAIL_TOGGLE} ▾", f"{DETAIL_TOGGLE} ▴"):
+                self.text.tag_add("detl", f"{i}.0", f"{i}.end")
         self.text.configure(state="disabled")
         # Tam pəncərə açıqdırsa məlumat dəyişəndə hündürlüyü də yenilə
         if getattr(self, "view", None) == "full" and hasattr(self, "_right"):
@@ -7209,7 +7346,9 @@ def already_running() -> bool:
         k32.CreateMutexW.restype = ctypes.c_void_p
         k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
         _INSTANCE_MUTEX = k32.CreateMutexW(None, False, "Local\\A-SERVICE-TelefonDetektoru")
-        return ctypes.get_last_error() == 183   # ERROR_ALREADY_EXISTS
+        # 183 = ALREADY_EXISTS; 5 = ACCESS_DENIED: mutex admin nüsxəyə məxsusdur,
+        # adi hüquqla açılan nüsxə onu aça bilmir — bu da "işləyir" deməkdir
+        return ctypes.get_last_error() in (183, 5)
     except Exception:
         return False
 
