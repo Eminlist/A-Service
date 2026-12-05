@@ -129,12 +129,24 @@ _ADB_LOCK = threading.RLock()
 _ADB_WAITING = {"on": False}   # telefonda "USB debugging-ə icazə" gözlənilir
 
 
+def _port_listening(port: int) -> bool:
+    """Lokal portda server var? (yoxdursa 'adb devices' yeni server açardı)"""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
 def adb_release():
     """Öz ADB serverimizi söndürür — telefonun USB-si başqa proqramlar üçün
     boşalır (eyni anda yalnız bir server telefonu aça bilər). Telefonda icazə
     sorğusu gözlənirsə söndürmür (sorğu itərdi)."""
     if not ADB_EXE or _ADB_WAITING["on"]:
         return
+    if os.environ.get("ANDROID_ADB_SERVER_PORT") != str(ADB_PORT):
+        return   # başqa proqramın serveridir (5037) — onu söndürmürük
     try:
         subprocess.run([ADB_EXE, "kill-server"], capture_output=True, timeout=5,
                        creationflags=subprocess.CREATE_NO_WINDOW
@@ -160,7 +172,7 @@ LOG_PATH = os.path.join(_log_dir, "telefon_detektoru_log.txt")
 # ---- İstifadəçi ayarları (settings.json). EXE yanında "portable.flag" faylı varsa
 # portativ rejim: ayarlar EXE yanında saxlanır, kompüterdə iz qalmır.
 _SETTINGS_DEFAULT = {"autoupdate": True, "sound": True, "hotkey": True, "lang": "az",
-                     "theme": "dark", "accent": "green"}
+                     "theme": "dark", "accent": "green", "detail": True}
 _settings_cache = None
 
 
@@ -619,6 +631,10 @@ PHONE_FIELDS = [
     ("hint", "Qeyd"),           # MIDI/şarj rejimində model niyə yoxdur
 ]
 
+# "Ətraflı məlumat" ayarı bağlı olanda gizlənən texniki sahələr (əsaslar qalır)
+DETAIL_ONLY_FIELDS = {"codename", "patch", "build", "baseband", "sn", "wifi_mac", "bt_mac",
+                      "storage", "region", "ram", "uptime", "ecid", "bootloader"}
+
 # Bloklar markaya görə birləşdirilir: KEYWORD_BRANDS-dəki ad → qrup
 _phones = {}                 # qrup → {"usb_model": str|None, "info": dict|None}
 _phones_lock = threading.Lock()
@@ -692,10 +708,13 @@ def format_phone_block(group: str, usb_model=None, info=None, usb_mode="MTP") ->
     if (info.get("mode") in ("MTP", "USB") and not info.get("imei") and not info.get("hint")
             and group not in ("Apple", "Samsung")):
         info["hint"] = "IMEI/ətraflı məlumat üçün ADB (USB debugging) lazımdır, ya da telefonda *#06# yığın"
+    show_detail = settings().get("detail", True)
     lines = []
     for key, label in PHONE_FIELDS:
         value = info.get(key)
         if not value:
+            continue
+        if not show_detail and key in DETAIL_ONLY_FIELDS:
             continue
         if key == "os":
             label = info.get("os_label") or "OS"
@@ -3703,6 +3722,58 @@ def read_samsung_at(port: str, devcon_timeout: float = 15.0):
     }
 
 
+def samsung_write_csc(new_csc: str) -> str:
+    """Samsung modem portuna AT+PRECONFG göndərib CSC-ni (satış kodunu) dəyişir.
+    DİQQƏT: bu, DEVCONINFO/DVIF kimi oxuma deyil — YAZMA əməliyyatıdır və
+    telefonu yenidən başladır (AT+CFUN=1,1). Üçüncü-tərəf alətlərin (SamFw və
+    oxşarları) istifadə etdiyi məlum AT ardıcıllığıdır, amma bu proqramda
+    sınanmamışdır — nəticəyə zəmanət yoxdur."""
+    new_csc = (new_csc or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", new_csc):
+        return "CSC 3 hərfdən ibarət olmalıdır (məs: XAA)"
+    if not serial:
+        return "pyserial quraşdırılmayıb"
+    ports = list_samsung_ports()
+    if not ports:
+        return "Samsung modem portu tapılmadı"
+    port = ports[0][0]
+    ser = serial.Serial()
+    try:
+        ser.port = port
+        ser.baudrate = 115200
+        ser.timeout = 1
+        ser.write_timeout = 2
+        ser.dtr = True
+        ser.rts = True
+        ser.open()
+        _PORT_BUSY.discard(port)
+        time.sleep(0.15)
+        _at_exchange(ser, b"AT\r\n", wait=0.8)
+        commands = [
+            "AT+KSTRINGB=0,3", "AT+DUMPCTRL=1,0", "AT+DEBUGLVC=0,5",
+            "AT+SWATD=0", "AT+ACTIVATE=0,0,0", "AT+SWATD=1", "AT+DEBUGLVC=0,5",
+            f"AT+PRECONFG=2,{new_csc}", "AT+PRECONFG=1,0",
+        ]
+        log = []
+        for cmd in commands:
+            resp = _at_exchange(ser, (cmd + "\r\n").encode(), wait=1.5)
+            log.append(f"{cmd} -> {resp.strip()}")
+        log_at(port, "CSC YAZMA:\n" + "\n".join(log))
+        reboot_resp = _at_exchange(ser, b"AT+CFUN=1,1\r\n", wait=1.5)
+        log_at(port, f"AT+CFUN=1,1 -> {reboot_resp.strip()}")
+    except Exception as e:
+        if _access_denied(e):
+            _PORT_BUSY.add(port)
+        log_error("samsung_write_csc", e)
+        return f"Xəta: {e}"
+    finally:
+        try:
+            ser.close()
+        except Exception:
+            pass
+    return f"CSC → {new_csc} göndərildi, telefon yenidən başlayır"
+
+
 def read_samsung_download(port: str):
     """Samsung Download (Odin) rejimində 'DVIF' informasiya sorğusu göndərib
     Model, region (SALES) və AP versiyasını (VER — bitin mənbəyi) oxuyur.
@@ -3778,7 +3849,9 @@ def read_samsung_android_version(port: str):
         ser.rts = True
         ser.open()
         time.sleep(0.2)
-        resp = _at_exchange(ser, b"AT+VERSNAME=3,2,3\r\n", wait=3.0)
+        # Cavab bəzi telefonlarda 3 san-dən GEC gəlir (devcon_timeout kimi) —
+        # qısa gözləmədə boş qayıdır, Android versiyası heç vaxt görünmür.
+        resp = _at_exchange(ser, b"AT+VERSNAME=3,2,3\r\n", wait=6.0, first_byte=5.0)
     except Exception as e:
         log_error(f"read_samsung_android_version({port})", e)
         return None
@@ -3787,6 +3860,7 @@ def read_samsung_android_version(port: str):
             ser.close()
         except Exception:
             pass
+    log_at(port, resp if resp.strip() else "[VERSNAME: BOS CAVAB]")
     m = re.search(r"\+VERSNAME:\s*3,(\d+)", resp)
     return m.group(1) if m else None
 
@@ -4326,6 +4400,12 @@ class DeviceWatcher(threading.Thread):
         mm = re.search(r"SM-[A-Z0-9]+", self._samsung_fallback or "")
         return format_samsung_block({"model": mm.group(0)}) if mm else None
 
+    def force_recheck(self):
+        """'Yenilə' düyməsi: Samsung AT oxuması (CSC/Android/Patch) 30 saniyəlik
+        pəncərədən sonra dayanıb qalmışdısa, nəsli artırıb yenidən başladır."""
+        if self._samsung_ids:
+            self._samsung_gen += 1
+
     def _read_samsung(self, gen):
         """Samsung modem portlarını oxuyur. BİR NEÇƏ Samsung telefon eyni anda
         qoşula bilər — hər modem portu ayrı telefondur; HAMISINI oxuyub tək
@@ -4689,6 +4769,13 @@ class ADBWatcher(threading.Thread):
     def run(self):
         if not ADB_EXE:
             return
+        # Açılışda bütün köhnə/başqa adb serverlərini söndür: telefonu onlar
+        # tutanda öz serverimiz onu görmürdü (Infinix və s. yalnız MTP qalırdı).
+        try:
+            subprocess.run(["taskkill", "/F", "/IM", "adb.exe"], capture_output=True,
+                           timeout=10, creationflags=_no_window())
+        except Exception as e:
+            log_error("adb cleanup", e)
         while self.running:
             time.sleep(2.0)   # 1→2s: adb.exe spawn-ı CPU yeyirdi
             # "Oxu və burax": telefon oxunandan sonra server söndürülür və USB-də
@@ -4720,6 +4807,14 @@ class ADBWatcher(threading.Thread):
             except Exception as e:
                 log_error("ADBWatcher", e)
                 time.sleep(3)
+
+    def force_recheck(self):
+        """'Yenilə' düyməsi: bütün cəhd/bilinən vəziyyəti sıfırlayır — növbəti
+        dövrdə (≤2s) hər telefon yenidən tapılmamış kimi oxunur."""
+        self._known = set()
+        self._retry = {}
+        self._usb_sig = None
+        self._waiting = True
 
     def _forget(self, serials):
         for serial in serials:
@@ -4761,12 +4856,9 @@ class ADBWatcher(threading.Thread):
             if group == "Samsung":
                 continue   # Samsung-un öz AT/MTP bloku var
             if not info:
-                # hələ hazır deyil — artan fasilə ilə yenə: 2, 4, 8 ... 30 s.
-                # 6 cəhddən sonra əl çək: server telefonu sonsuza qədər tutmasın
-                # (yenidən taxılanda təzədən cəhd olunur)
-                if cnt + 1 < 6:
-                    self._retry[serial] = (cnt + 1, now + min(30, 2 ** (cnt + 1)))
-                    failed.add(serial)
+                # hələ hazır deyil — 10 saniyədən bir sonsuza qədər yenə cəhd et
+                self._retry[serial] = (cnt + 1, now + 10)
+                failed.add(serial)
                 continue
             self._retry.pop(serial, None)
             self._serial_group[serial] = group
@@ -4847,6 +4939,10 @@ class ADBWatcher(threading.Thread):
         if group.startswith("Huawei"):
             # Huawei/Honor build: "ANE-LX1 9.1.0.252(C432E5R1P7)"
             info["build"] = props.get("ro.build.display.id")
+        # Region/satış kodu (Samsung-un CSC-sinə bənzər) — markaya görə fərqli
+        # property: MIUI/HyperOS "region", generic AOSP build-lərdə "region".
+        info["region"] = (props.get("ro.miui.region") or props.get("ro.build.region")
+                           or props.get("persist.sys.country"))
         if state == "device":
             try:   # batareya, yaddaş, root, MAC/SIM, sensor, casus proqram (yalnız oxuma)
                 info.update({k: v for k, v in adb_extras(serial, props).items() if v})
@@ -4856,6 +4952,23 @@ class ADBWatcher(threading.Thread):
         return group, info
 
     def _list_authorized(self):
+        """Öz serverimiz (5038) telefonu görmürsə, səbəb adətən başqa proqramın
+        5037 serveridir — telefonu o tutur. Onda həmin serverdən oxuyuruq
+        (söndürmədən); orada da yoxdursa öz serverimizə qayıdırıq."""
+        found, pending = self._adb_devices()
+        if found or pending:
+            return found, pending
+        own = str(ADB_PORT)
+        other = "5037" if os.environ.get("ANDROID_ADB_SERVER_PORT") == own else own
+        if other == "5037" and not _port_listening(5037):
+            return found, pending
+        os.environ["ANDROID_ADB_SERVER_PORT"] = other
+        found, pending = self._adb_devices()
+        if not (found or pending):
+            os.environ["ANDROID_ADB_SERVER_PORT"] = own
+        return found, pending
+
+    def _adb_devices(self):
         """({serial: vəziyyət}, gözləmə var?). 'device', 'sideload' (Mi Assistant)
         və 'recovery' qəbul edilir; 'unauthorized'/'authorizing'/'offline' isə
         hələ gözlənilir (telefonda "Allow" basılmayıb)."""
@@ -5723,9 +5836,15 @@ class App:
         self.btn_update_db = self._tile(rec_row, "Baza yenilə", self.update_db)
         self.btn_update_db.pack(side="left", expand=True, fill="x", padx=(3, 0))
 
-        imei_row = tk.Frame(self.full, bg=self.BG)
-        imei_row.pack(fill="x", padx=6, pady=(6, 0))
-        self._tile(imei_row, "Qeydiyyat yoxla (my.gov.az)", self.check_imei).pack(fill="x")
+        # Qeydiyyat / CSC / Yenilə: bir sətirdə yan-yana.
+        action_row = tk.Frame(self.full, bg=self.BG)
+        action_row.pack(fill="x", padx=6, pady=(6, 0))
+        self._tile(action_row, "Qeydiyyat", self.check_imei, font=("Segoe UI", 7)).pack(
+            side="left", expand=True, fill="x", padx=(0, 2))
+        self._tile(action_row, "CSC", self.change_csc_dialog, font=("Segoe UI", 7)).pack(
+            side="left", expand=True, fill="x", padx=2)
+        self._tile(action_row, "Yenilə", self.refresh_devices, font=("Segoe UI", 7)).pack(
+            side="left", expand=True, fill="x", padx=(2, 0))
 
         # Status: kiçik "pill"-lər (MTP / Fastboot / Baza). Keçici mesajlar
         # (Reboot edilir..., Baza nəticəsi) tək tutqun sətir kimi görünür.
@@ -6049,7 +6168,8 @@ class App:
         st = settings()
         for k, label, on in (("autostart", "Avto-başlat", autostart_enabled()),
                              ("sound", "Səs", st["sound"]),
-                             ("autoupdate", "Avto-baza yeniləmə", st["autoupdate"])):
+                             ("autoupdate", "Avto-baza yeniləmə", st["autoupdate"]),
+                             ("detail", "Ətraflı məlumat", st["detail"])):
             btns[k].config(text=f"{label}: " + ("AÇIQ" if on else "BAĞLI"),
                            fg=self.ACCENT if on else self.MUT)
 
@@ -6068,7 +6188,7 @@ class App:
                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
         self._set_btns = {}
         for key, cmd in (("autostart", self.toggle_autostart), ("sound", self.toggle_sound),
-                         ("autoupdate", self.toggle_autoupdate)):
+                         ("autoupdate", self.toggle_autoupdate), ("detail", self.toggle_detail)):
             b = self._tile(win, "", cmd)
             b.pack(fill="x", padx=10, pady=2)
             self._set_btns[key] = b
@@ -6257,6 +6377,13 @@ class App:
         settings()["autoupdate"] = not settings()["autoupdate"]
         save_settings()
         self._refresh_setting_buttons()
+
+    def toggle_detail(self):
+        settings()["detail"] = not settings()["detail"]
+        save_settings()
+        self._refresh_setting_buttons()
+        self._render()
+        self._apply_view()
 
     def toggle_full(self):
         """Qlobal qısayol (Ctrl+Alt+A): pəncərəni aç/bağla."""
@@ -6500,6 +6627,52 @@ class App:
             win.destroy()
         self._busy = False
 
+    def change_csc_dialog(self):
+        """CSC (satış kodu) dəyişmə pəncərəsi: yeni kodu soruşur, təsdiq alır."""
+        win = getattr(self, "win_csc", None)
+        if win is not None and win.winfo_exists():
+            win.lift()
+            return
+        win = self.win_csc = tk.Toplevel(self.root)
+        win.title("CSC dəyiş")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.configure(bg=self.BG)
+        win.geometry(f"+{max(0, self.root.winfo_x() - 240)}+{self.root.winfo_y() + 40}")
+        tk.Label(win, text="Yeni CSC (3 hərf, məs: XAA):", bg=self.BG, fg=self.ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
+        tk.Label(win, text="DİQQƏT: telefon yenidən başlayacaq. Sınanmamış əməliyyatdır.",
+                 bg=self.BG, fg="#ff6b6b", font=("Segoe UI", 8),
+                 wraplength=220, justify="left").pack(anchor="w", padx=10)
+        entry = tk.Entry(win, font=("Segoe UI", 11))
+        entry.pack(fill="x", padx=10, pady=(4, 8))
+        entry.focus_set()
+        self._busy = True
+        win.protocol("WM_DELETE_WINDOW", lambda: self._close_csc_win())
+        self._tile(win, "Göndər", lambda: self._do_change_csc(entry.get())).pack(
+            fill="x", padx=10, pady=2)
+        self._tile(win, "Ləğv et", self._close_csc_win).pack(fill="x", padx=10, pady=(2, 10))
+
+    def _close_csc_win(self):
+        win = getattr(self, "win_csc", None)
+        if win is not None and win.winfo_exists():
+            win.destroy()
+        self._busy = False
+
+    def _do_change_csc(self, new_csc):
+        self._close_csc_win()
+
+        def work():
+            msg = "CSC dəyişdirilmədi"
+            try:
+                msg = samsung_write_csc(new_csc)
+            except Exception as e:
+                log_error("samsung_write_csc", e)
+            finally:
+                self.root.after(0, lambda: self.status_var.set(msg))
+        self.status_var.set("CSC dəyişdirilir...")
+        threading.Thread(target=work, daemon=True).start()
+
     def _do_reboot_mode(self, mode):
         self._close_mode_win()
 
@@ -6558,6 +6731,16 @@ class App:
     def _db_status_refresh(self):
         self._db_status = ModelDbUpdater._status()
         self._refresh_status()
+
+    def refresh_devices(self):
+        """'Yenilə' düyməsi: ADB tapmadığı/köhnəlmiş oxuduğu telefonu dərhal
+        yenidən oxumağa məcbur edir (kabeli çıxarıb-taxmağa ehtiyac qalmır)."""
+        try:
+            self.adb_watcher.force_recheck()
+            self.watcher.force_recheck()
+            self.status_var.set("Yenidən yoxlanılır...")
+        except Exception as e:
+            log_error("refresh_devices", e)
 
     def on_detect(self, dev_id, result, raw_name):
         self.root.after(0, self._set_entry, dev_id, result)
