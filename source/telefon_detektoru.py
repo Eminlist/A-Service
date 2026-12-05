@@ -2498,7 +2498,7 @@ def patch_with_age(patch):
         return patch
     t = _dt.date.today()
     months = (t.year - d.year) * 12 + (t.month - d.month)
-    return f"{patch} · ⏲️ ({months} ay)" if months >= 12 else patch
+    return f"{patch} · ⏲️ ({months} ay)" if months >= 12 else f"{patch} ✔"
 
 
 def apple_sn_info(sn):
@@ -2537,6 +2537,19 @@ def _sim_line(state, oper):
     if sts and all(x == "ABSENT" for x in sts):
         return "SIM yoxdur"
     return "SIM var" if sts else None
+
+
+def _health_glyph(pct) -> str:
+    """Batareya sağlamlıq faizinə görə rəng işarəsi: ≥80 yaşıl, 50-79 sarı, <50 qırmızı."""
+    try:
+        p = int(pct)
+    except (TypeError, ValueError):
+        return ""
+    if p >= 80:
+        return " ✔"
+    if p >= 50:
+        return " ⚠"
+    return " ✘"
 
 
 def _luhn_ok(num: str) -> bool:
@@ -2602,7 +2615,8 @@ def adb_extras(serial, props):
         bits.append(f"{t_c:.1f} °C" + (" ⚠ isti" if t_c >= 45 else ""))
     full, des = sec.get("FULL", ""), sec.get("DES", "")
     if full.isdigit() and des.isdigit() and 0 < int(full) < int(des):   # full==design: nominal dəyər, sağlamlıq deyil
-        bits.append(f"sağlamlıq {min(100, round(int(full) * 100 / int(des)))}%")
+        _hp = min(100, round(int(full) * 100 / int(des)))
+        bits.append(f"sağlamlıq {_hp}%{_health_glyph(_hp)}")
     if sec.get("CYC", "").isdigit() and 0 < int(sec["CYC"]) <= 3000:    # daha böyük say etibarsızdır
         bits.append(f"{sec['CYC']} dövr")
     if kv.get("health") in _BATT_HEALTH and kv["health"] != "2":
@@ -4810,7 +4824,7 @@ class IPhoneWatcher(threading.Thread):
         if isinstance(ex.get("battery_level"), int):
             bits = [f"{ex['battery_level']}%"]
             if ex.get("health"):
-                bits.append(f"sağlamlıq {ex['health']}%")
+                bits.append(f"sağlamlıq {ex['health']}%{_health_glyph(ex['health'])}")
             if ex.get("cycles"):
                 bits.append(f"{ex['cycles']} dövr")
             if ex.get("mah"):
