@@ -603,7 +603,7 @@ PHONE_FIELDS = [
     ("storage", "Yaddaş"),
     ("region", "Region/Model №"),
     ("ram", "RAM"),
-    ("uptime", "İşləmə müddəti"),
+    ("uptime", "İşləyir"),
     ("imei_warn", "IMEI yoxlaması"),
     ("activation", "Aktivləşmə"),
     ("root", "Root"),
@@ -839,7 +839,7 @@ def history_load() -> list:
 
 def _is_bad(line: str) -> bool:
     """Xəbərdarlıq sətirləri (⚠) və köhnə yamaq qırmızı göstərilir."""
-    return "⚠" in line or "köhnədir" in line or "❌" in line or "✍" in line
+    return "⚠" in line or "⏲" in line or "❌" in line or "🛑" in line or "⛔" in line or "☣" in line
 
 
 # Vurğu rəngləri: ad, tünd temada rəng, açıq temada rəng
@@ -2270,7 +2270,7 @@ def patch_with_age(patch):
         return patch
     t = _dt.date.today()
     months = (t.year - d.year) * 12 + (t.month - d.month)
-    return f"{patch} · köhnədir ({months} ay)" if months >= 12 else patch
+    return f"{patch} · ⏲️ ({months} ay)" if months >= 12 else patch
 
 
 def apple_sn_info(sn):
@@ -2404,8 +2404,8 @@ def adb_extras(serial, props):
             total_gb = int(nums[0]) / 1024 / 1024
             avail_gb = int(nums[2]) / 1024 / 1024
             nominal = next((n for n in (8, 16, 32, 64, 128, 256, 512, 1024, 2048) if n >= total_gb), None)
-            r["storage"] = (f"{nominal} GB (istifadəçi hissəsi {total_gb:.0f} GB, boş {avail_gb:.0f} GB)"
-                            if nominal else f"{total_gb:.0f} GB")
+            r["storage"] = (f"{nominal} GB💾 ({total_gb:.0f}/{avail_gb:.0f} GB)"
+                            if nominal else f"{total_gb:.0f} GB💾")
             dev = ((props.get("ro.boot.bootdevice") or "") + (props.get("ro.boot.storage_type") or "")).lower()
             kind = "UFS" if "ufs" in dev else ("eMMC" if ("mmc" in dev or "sdhci" in dev) else "")
             if kind:
@@ -2421,19 +2421,19 @@ def adb_extras(serial, props):
     bs = sec.get("BTS", "").strip()
     if ws or bs in ("0", "1"):
         r["radios"] = ", ".join(x for x in (
-            f"Wi-Fi {'açıq' if ws.group(1) == 'enabled' else 'bağlı'}" if ws else "",
-            f"Bluetooth {'açıq' if bs == '1' else 'bağlı'}" if bs in ("0", "1") else "") if x)
+            f"Wi-Fi {'🟢' if ws.group(1) == 'enabled' else '🔴'}" if ws else "",
+            f"Bluetooth {'🟢' if bs == '1' else '🔴'}" if bs in ("0", "1") else "") if x)
     vb = sec.get("VB", "").strip().lower()
     if vb in ("green", "yellow", "orange", "red"):
-        r["vboot"] = {"green": "green (orijinal, toxunulmayıb)", "yellow": "yellow (xüsusi açar)",
-                      "orange": "orange ⚠ (bootloader açıq)", "red": "red ⚠ (yoxlama uğursuz)"}[vb]
+        r["vboot"] = {"green": "green (🟢,💯)", "yellow": "yellow (🟡)",
+                      "orange": "orange (🔴,💢)", "red": "red (🔴,💢)"}[vb]
 
     # --- işləmə müddəti, RAM ---
     up = sec.get("UP", "").split()
     if up and re.fullmatch(r"\d+(\.\d+)?", up[0]):
         secs = int(float(up[0]))
         d, h = secs // 86400, secs % 86400 // 3600
-        r["uptime"] = f"{d} gün {h} saat" if d else f"{h} saat {secs % 3600 // 60} dəq"
+        r["uptime"] = "🕜" + (f"{d} gün {h} saat" if d else f"{h} saat {secs % 3600 // 60} dəq")
     m = re.search(r"MemTotal:\s+(\d+)", sec.get("MEM", ""))
     if m:
         ram_gb = int(m.group(1)) / 1024 / 1024
@@ -2451,9 +2451,9 @@ def adb_extras(serial, props):
     locked = props.get("ro.boot.flash.locked")
     vb = (props.get("ro.boot.verifiedbootstate") or "").lower()
     if locked == "0" or vb == "orange":
-        r["bootloader"] = "AÇIQ (unlocked) ⚠"
+        r["bootloader"] = "AÇIQ (🔓) ⚠"
     elif locked == "1" or vb == "green":
-        r["bootloader"] = "Bağlı (locked)"
+        r["bootloader"] = "Bağlı (🔒)"
 
     # --- MAC, IMEI 2, SIM ---
     mac = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
@@ -2510,7 +2510,7 @@ def adb_extras(serial, props):
     pk = [p[8:] for p in sec.get("PKG", "").splitlines() if p.startswith("package:")]
     spy = sorted({p for p in pk if any(k in p.lower() for k in SPY_KEYWORDS)})
     if pk:
-        r["spy"] = ("şübhəli: " + ", ".join(spy[:4]) + " ⚠ (yoxlayın)") if spy else "tapılmadı"
+        r["spy"] = f"☣️ {len(spy)}" if spy else "🛡️ 0"
     return r
 
 
@@ -3546,7 +3546,7 @@ def format_samsung_block(info: dict) -> str:
         f"IMEI 2 : {extras.get('imei2')}" if extras.get("imei2") else None,
         f"Android version : {android}" if android else None,
         f"Bit : {bit}" if bit else None,
-        f"Security patch level : {patch_with_age(patch)}" if patch else None,
+        f"Patch : {patch_with_age(patch)}" if patch else None,
         lock_line,
         # Download rejimi (DVIF) əlavə sahələri — yalnız varsa görünür
         f"Yaddaş : {info.get('storage')}" if info.get("storage") else None,
@@ -3569,7 +3569,7 @@ def format_samsung_block(info: dict) -> str:
         f"Toxunma paneli : {extras.get('touch')}" if extras.get("touch") else None,
         f"Wi-Fi/BT : {extras.get('radios')}" if extras.get("radios") else None,
         f"Verified boot : {extras.get('vboot')}" if extras.get("vboot") else None,
-        f"İşləmə müddəti : {extras.get('uptime')}" if extras.get("uptime") else None,
+        f"İşləyir : {extras.get('uptime')}" if extras.get("uptime") else None,
         f"IMEI yoxlaması : {extras.get('imei_warn')}" if extras.get("imei_warn") else None,
         f"Yaddaş : {extras.get('storage')}" if extras.get("storage") and not info.get("storage") else None,
         f"Bootloader : {extras.get('bootloader')}" if extras.get("bootloader") else None,
@@ -5266,7 +5266,7 @@ class App:
         # Qəsdən scrollbar yoxdur (sağda ağ zolaq kimi görünüb pozurdu) —
         # Text üzərində siçanın təkəri ilə yenə də sürüşdürmək mümkündür.
         self.text = tk.Text(
-            body, wrap="word", font=("Consolas", 10),
+            body, wrap="none", font=("Consolas", 10),
             bg=self.BG, fg=self.INFO_FG, insertbackground=self.INFO_FG,
             selectbackground="#3a6ea5", relief="flat", borderwidth=0,
         )
@@ -6065,18 +6065,31 @@ class App:
         """IMEI sətirlərinə nəticə işarəsi, altlarına Bəyan/Qeydiyyat sətirləri."""
         lines = block.split("\n")
         first, last, done = None, -1, []
+        multi = sum(1 for l in lines if re.match(r"^IMEI(?: \d)? : \d{15}\s*$", l)) > 1
         for i, l in enumerate(lines):
             m = re.match(r"^(IMEI(?: \d)?) : (\d{15})\s*$", l)
             if not m:
                 continue
+            if multi and m.group(1) == "IMEI":
+                lines[i] = l = f"IMEI 1 : {m.group(2)}"
+                m = re.match(r"^(IMEI(?: \d)?) : (\d{15})\s*$", l)
             last = i
             r = self._gov_res.get(m.group(2)) or {}
             if first is None:
                 first = r
             reg = r.get("reg")
-            if reg and reg.get("label"):
-                icon = {"ok": "✅", "unreg": "❌", "credit": "✍️"}.get(reg.get("status"), "❔")
-                lines[i] = f"{l.rstrip()} {icon}({reg['label']})"
+            if reg and reg.get("status"):
+                st = reg.get("status")
+                num = m.group(2)
+                if st == "ok":
+                    lines[i] = f"{m.group(1)} : {num} ✅"
+                elif st == "unreg":
+                    lines[i] = f"{m.group(1)} : xxx{num[3:]} ❌"
+                elif st == "credit":
+                    firm = re.sub(r"\s*\(.*$", "", reg.get("label") or "").strip()
+                    lines[i] = f"{m.group(1)} : {num} 🛑" + (f"({firm})" if firm else "")
+                else:
+                    lines[i] = f"{m.group(1)} : {num} ❔"
             if r.get("reg_done"):
                 done.append(r)
         if first is None:
@@ -6084,11 +6097,11 @@ class App:
         extra = []
         if "decl" in first:
             dv = first.get("decl")
-            icon = "✅" if dv == "Olunub" else ("❌" if dv == "Olunmayıb" else "❔")
-            extra.append(f"Bəyan : {icon} {dv or 'oxunmadı'}")
+            icon = "✅" if dv == "Olunub" else ("⛔️" if dv == "Olunmayıb" else "❔")
+            extra.append(f"Bəyan : {icon}")
         if done:
             ok = all((r.get("reg") or {}).get("status") for r in done)
-            extra.append("Qeydiyyat : " + ("✅ Yoxlanıldı" if ok else "❔ oxunmadı"))
+            extra.append("Qeydiyyat : " + ("✅" if ok else "⛔️"))
         notes = [r.get("note") for r in (done or [first]) if r.get("note")]
         extra += list(dict.fromkeys(notes))
         return "\n".join(lines[:last + 1] + extra + lines[last + 1:])

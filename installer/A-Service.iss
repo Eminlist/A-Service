@@ -10,7 +10,7 @@
 AppId={{6F1B7A52-5C0E-4B8D-9A57-A5E2C1D4B0F3}
 AppName={#AppName}
 AppVersion=1.0
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName=E:\Claude\A-Service
 DisableDirPage=no
 DirExistsWarning=auto
 UsePreviousAppDir=yes
@@ -23,7 +23,7 @@ Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+CloseApplications=no
 WizardStyle=modern
 
 [Languages]
@@ -68,6 +68,16 @@ Type: filesandordirs; Name: "{userappdata}\A-SERVICE"
 Type: filesandordirs; Name: "{app}\platform-tools"
 
 [Code]
+// Açıq A-SERVICE (admin hüquqla işləyən də) quraşdırmadan əvvəl söndürülür
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  RC: Integer;
+begin
+  Exec('taskkill.exe', '/F /T /IM TelefonDetektoru.exe', '', SW_HIDE, ewWaitUntilTerminated, RC);
+  Sleep(1500);
+  Result := '';
+end;
+
 #ifndef BUNDLED_TOOLS
 var
   DownloadPage: TDownloadWizardPage;
