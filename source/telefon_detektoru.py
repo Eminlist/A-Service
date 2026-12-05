@@ -5490,7 +5490,10 @@ class App:
         və artıq nişana yığışmış pəncərə təkrar açılmasın)."""
         if self.view == "full":
             return
-        disp = self._display_text()
+        # Dəyişkən sətirlər (batareya, şarj, işləmə müddəti) hər oxunuşda fərqlənir —
+        # onlara görə pəncərə təkrar-təkrar açılmasın (yığışandan sonra yenidən çıxırdı)
+        disp = "\n".join(l for l in self._display_text().split("\n")
+                         if not l.startswith(("Batareya :", "Şarj :", "İşləyir :", "USB ipucu :")))
         # Yalnız artıq EYNİ mətni göstərərkən təkrar açma (5s taymeri sıfırlanmasın).
         # Nişana yığışmış (mini) olanda isə yeni hadisə gələndə yenidən göstər.
         if disp == getattr(self, "_shown_text", None):
