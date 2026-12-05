@@ -2174,7 +2174,36 @@ def reboot_to(mode: str) -> str:
         return f"{names[mode]} rejiminə salınır ✓"
     if mode in ("bootloader", "recovery") and fastboot_reboot_mode(mode):
         return "Rejimə salınır ✓ (Fastboot)"
+    if mode == "download" and samsung_at_force_download():
+        return "Download rejiminə salınır ✓ (AT, ADB-siz)"
     return "Rejimə salmaq olmadı (ADB/USB debugging açıq olmalıdır)"
+
+
+def samsung_at_force_download() -> int:
+    """ADB/USB debugging olmadan Samsung-u Download rejiminə salır: telefon
+    normal açıq olub kompüterdə Samsung modem COM portu görünürsə (sürücü
+    quraşdırılıb), ona "AT+FUS?" əmri göndərilir. Uğurlu portların sayını
+    qaytarır."""
+    if not serial:
+        return 0
+    n = 0
+    try:
+        import serial.tools.list_ports as lp
+        ports = [p.device for p in lp.comports()
+                 if p.vid == SAMSUNG_VID and p.pid != SAMSUNG_DOWNLOAD_PID
+                 and "modem" in (p.description or "").lower()]
+        for port in ports:
+            try:
+                with serial.Serial(port, 115200, timeout=1, write_timeout=2) as ser:
+                    ser.write(b"AT+FUS?\r\n")
+                    time.sleep(0.3)
+                    n += 1
+                    log_at(port, "AT+FUS? (Download) göndərildi")
+            except Exception as e:
+                log_error(f"samsung_at_force_download({port})", e)
+    except Exception as e:
+        log_error("samsung_at_force_download", e)
+    return n
 
 
 def samsung_download_reboot() -> int:
