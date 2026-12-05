@@ -1994,7 +1994,7 @@ def adb_reboot() -> int:
 def adb_reboot_mode(mode: str) -> int:
     """ADB (USB debugging) açıq Android-i seçilmiş rejimə salır: download (Samsung
     Odin), bootloader (Fastboot), recovery. Sayı qaytarır."""
-    if not ADB_EXE or mode not in ("download", "bootloader", "recovery"):
+    if not ADB_EXE or mode not in ("download", "bootloader", "recovery", "sideload"):
         return 0
     n = 0
     with _ADB_LOCK:
@@ -2170,7 +2170,7 @@ def reboot_to(mode: str) -> str:
         return "Recovery rejiminə salınır ✓ (iPhone)"
     ab = adb_reboot_mode(mode)
     if ab:
-        names = {"download": "Download", "bootloader": "Fastboot", "recovery": "Recovery"}
+        names = {"download": "Download", "bootloader": "Fastboot", "recovery": "Recovery", "sideload": "Sideload"}
         return f"{names[mode]} rejiminə salınır ✓"
     if mode in ("bootloader", "recovery") and fastboot_reboot_mode(mode):
         return "Rejimə salınır ✓ (Fastboot)"
@@ -6198,7 +6198,8 @@ class App:
         for mode, txt in (("normal", "Normal (yenidən başlat)"),
                           ("download", "Download rejimi (Samsung / Odin)"),
                           ("bootloader", "Fastboot (Bootloader) rejimi"),
-                          ("recovery", "Recovery rejimi (Android / iPhone)")):
+                          ("recovery", "Recovery rejimi (Android / iPhone)"),
+                          ("sideload", "Sideload (Mi Assistant / ADB sideload)")):
             self._tile(win, txt, lambda m=mode: self._do_reboot_mode(m)).pack(fill="x", padx=10, pady=2)
         self._tile(win, "Ləğv et", self._close_mode_win).pack(fill="x", padx=10, pady=(6, 10))
 
