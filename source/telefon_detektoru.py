@@ -4075,6 +4075,7 @@ def adb_samsung_props():
         return _ADB_PROPS_CACHE["data"]
     no_window = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     result = {}
+    samsung_found = False
     with _ADB_LOCK:
         try:
             out = subprocess.run([ADB_EXE, "devices"], capture_output=True, text=True,
@@ -4088,6 +4089,7 @@ def adb_samsung_props():
                                            creationflags=no_window)
                         return r.stdout.strip() or None
                     if (prop("ro.product.manufacturer") or "").lower() == "samsung":
+                        samsung_found = True
                         result = {"android": prop("ro.build.version.release"),
                                   "patch": prop("ro.build.version.security_patch")}
                         try:
@@ -4104,7 +4106,10 @@ def adb_samsung_props():
                         break
         except Exception:
             pass
-        adb_release()
+        # Serveri yalnız Samsung ADB ilə oxunanda buraxırıq; Xiaomi kimi digər
+        # telefonların ADB oxuması bu serverə görə gecikməsin
+        if samsung_found:
+            adb_release()
     _ADB_PROPS_CACHE["time"] = now
     _ADB_PROPS_CACHE["data"] = result
     return result
