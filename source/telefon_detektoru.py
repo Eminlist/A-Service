@@ -844,7 +844,7 @@ def _is_bad(line: str) -> bool:
 
 # Rəngli emoji Tk-da yoxdur — sadə, başa düşülən işarələrlə əvəz olunur
 # (✔ yaşıl, ✘ qırmızı, ⚠ sarı; _render onları rəngləyir)
-_GLYPHS = (("✅", "✔"), ("❌", "✘"), ("⛔️", "✘"), ("⛔", "✘"), ("🛑", "✘"), ("⏲️", "⚠"), ("⏲", "⚠"),
+_GLYPHS = (("✅", "✔"), ("❌", "✘"), ("⛔️", "✘"), ("⛔", "✘"), ("🛑", "!"), ("⏲️", "⚠"), ("⏲", "⚠"),
            ("🟢", "✔"), ("🔴", "✘"), ("🟡", "⚠"), ("💯", "✔"), ("💢", "✘"), ("🛡️", "✔"), ("🛡", "✔"),
            ("☣️", "✘"), ("☣", "✘"), ("🔒", "✔"), ("🔓", "✘"), ("💾", ""), ("🕜", ""), ("✍️", "✘"))
 
@@ -6155,8 +6155,8 @@ class App:
         self.text.tag_configure("gno", foreground=self.BAD)
         self.text.tag_configure("gwarn", foreground="#e6a817")
         for i, line in enumerate(self._display_text().split("\n"), 1):
-            for mm in re.finditer(r"[✔✘⚠]", line):
-                tg = {"✔": "gok", "✘": "gno", "⚠": "gwarn"}[mm.group()]
+            for mm in re.finditer(r"[✔✘⚠]|!(?=\()", line):
+                tg = {"✔": "gok", "✘": "gno", "⚠": "gwarn", "!": "gwarn"}[mm.group()]
                 self.text.tag_add(tg, f"{i}.{mm.start()}", f"{i}.{mm.end()}")
             if _is_bad(line):
                 self.text.tag_add("bad", f"{i}.0", f"{i}.end")
