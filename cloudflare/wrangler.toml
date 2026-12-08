@@ -1,0 +1,7 @@
+name = "a-service-csc"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[kv_namespaces]]
+binding = "CSC_DB"
+id = "fe267a08e7314afbb845a5109e1494a5"

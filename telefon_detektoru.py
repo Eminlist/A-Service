@@ -2336,6 +2336,118 @@ def adb_supported_csc():
     return sorted(found)
 
 
+def adb_model() -> str:
+    """ADB ilə qoşulu Samsung-un model adı (məs. SM-G981N); tapılmasa boş sətir."""
+    if not ADB_EXE:
+        return ""
+    with _ADB_LOCK:
+        try:
+            out = subprocess.run([ADB_EXE, "shell", "getprop ro.product.model"], capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=6,
+                                 creationflags=_no_window()).stdout.strip()
+            return out if re.fullmatch(r"SM-[A-Z0-9]{3,8}", out) else ""
+        except Exception as e:
+            log_error("adb_model", e)
+            return ""
+
+
+# ---- Ortaq "model → CSC" bazası (Cloudflare Worker, loginsiz) ----
+# DİQQƏT: bu hissəni dəyişməyin — bütün PC-lərin ortaq bazasıdır (yaddaş: csc-model-database).
+# CSC_DB_URL = Worker ünvanı. GET → bütün baza, POST {"model","codes"} → əlavə et.
+CSC_DB_URL = "https://a-service-csc.o553115544.workers.dev"
+CSC_DB_FILE = os.path.join(_log_dir, "csc_by_model.json")
+_CSC_DB_LOCK = threading.Lock()
+# Bazada və telefonda yoxdursa: modelin son hərfinə görə təxmini bölgə (N=Koreya, B=Avropa, U=ABŞ)
+CSC_SUFFIX_RULE = {
+    "N": ["KOO", "SKC", "KTC", "LUC"],
+    "B": ["EUX", "XEF", "DBT", "BTU", "ITV", "PHE", "XEO", "XEU"],
+    "U": ["XAA", "ATT", "TMB", "VZW", "SPR"],
+}
+
+
+def _csc_db_read() -> dict:
+    try:
+        with open(CSC_DB_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _csc_db_merge(base: dict, extra: dict) -> bool:
+    """extra-dakı modelləri base-ə birləşdirir (CSC-lər birləşir); dəyişiklik oldusa True."""
+    changed = False
+    for model, codes in (extra or {}).items():
+        if not (isinstance(model, str) and re.fullmatch(r"SM-[A-Z0-9]{3,8}", model) and isinstance(codes, list)):
+            continue
+        good = {c for c in codes if isinstance(c, str) and re.fullmatch(r"[A-Z0-9]{3}", c)}
+        new = sorted(set(base.get(model, [])) | good)
+        if new != base.get(model):
+            base[model] = new
+            changed = True
+    return changed
+
+
+def _csc_db_save(db: dict):
+    try:
+        with open(CSC_DB_FILE, "w", encoding="utf-8") as f:
+            json.dump(db, f, ensure_ascii=False, indent=0, sort_keys=True)
+    except Exception as e:
+        log_error("csc_db_save", e)
+
+
+def csc_db_sync():
+    """Başlanğıcda fonda: ortaq bazanı endirib yerli nüsxə ilə birləşdirir (internet yoxdursa səssiz)."""
+    def work():
+        try:
+            import urllib.request
+            req = urllib.request.Request(CSC_DB_URL, headers={"User-Agent": "TelefonDetektoru"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                remote = json.loads(r.read().decode("utf-8"))
+            with _CSC_DB_LOCK:
+                db = _csc_db_read()
+                if _csc_db_merge(db, remote):
+                    _csc_db_save(db)
+        except Exception:
+            pass
+    threading.Thread(target=work, daemon=True).start()
+
+
+def csc_db_learn(model: str, codes):
+    """Telefondan oxunan real CSC siyahısını yerli bazaya yazır və ortaq bazaya göndərir."""
+    if not model or not codes:
+        return
+    with _CSC_DB_LOCK:
+        db = _csc_db_read()
+        if _csc_db_merge(db, {model: list(codes)}):
+            _csc_db_save(db)
+
+    def work():
+        try:
+            import urllib.request
+            body = json.dumps({"model": model, "codes": list(codes)}).encode("utf-8")
+            req = urllib.request.Request(CSC_DB_URL, data=body, method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  "User-Agent": "TelefonDetektoru"})
+            urllib.request.urlopen(req, timeout=15).read()
+        except Exception:
+            pass
+    threading.Thread(target=work, daemon=True).start()
+
+
+def csc_for_model(model: str):
+    """Baza → son hərf qaydası. (siyahı, mənbə) qaytarır; tapılmasa ([], "")."""
+    if model:
+        with _CSC_DB_LOCK:
+            codes = _csc_db_read().get(model)
+        if codes:
+            return list(codes), "baza"
+        m = re.match(r"SM-[A-Z]\d+([A-Z])", model)
+        if m and m.group(1) in CSC_SUFFIX_RULE:
+            return list(CSC_SUFFIX_RULE[m.group(1)]), "model qaydası"
+    return [], ""
+
+
 def adb_reboot() -> int:
     """ADB (USB debugging) açıq Android cihaz(lar)ını normal rejimə reboot edir."""
     if not ADB_EXE:
@@ -8043,6 +8155,7 @@ class App:
         self.root.after(15000, self._sess_tick)   # sessiya sətrini yenilə
         self._hover_poll()
         self._mini_poll()
+        csc_db_sync()
 
     # ---- görünüşlər: mini / text / full ----
     def _place(self, w, h):
@@ -9619,7 +9732,17 @@ class App:
                  wraplength=220, justify="left").pack(anchor="w", padx=10)
         
         # Bilinen CSC kodları dropdown-u + əl ilə yazmaq imkanı
-        csc_codes = adb_supported_csc() or sorted(CSC_NAMES.keys())
+        csc_model = adb_model()
+        csc_codes = adb_supported_csc()
+        csc_src = "telefon (ADB)"
+        if csc_codes:
+            csc_db_learn(csc_model, csc_codes)         # real siyahı → ortaq bazaya
+        else:
+            csc_codes, csc_src = csc_for_model(csc_model)
+            if not csc_codes:
+                csc_codes, csc_src = sorted(CSC_NAMES.keys()), "ümumi siyahı"
+        tk.Label(win, text=f"{csc_model or 'model bilinmir'} — mənbə: {csc_src}", bg=self.BG,
+                 fg=self.MUT, font=("Segoe UI", 8)).pack(anchor="w", padx=10)
         csc_display = [f"{code} — {CSC_NAMES.get(code, 'telefon dəstəkləyir')}" for code in csc_codes]
         csc_var = tk.StringVar(value=csc_display[0] if csc_display else "")
         
