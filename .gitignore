@@ -15,3 +15,7 @@ source/DB/
 
 DB/
 unins*
+
+mygov_state.json
+gov_cookies.json
+build_stamp.txt

@@ -8699,7 +8699,7 @@ class App:
         self._gov_run(imeis, reg=True, manual=True)
 
     # ---- İMEI yoxlama pəncərəsi: 1/3/5/10 sahə + Bəyan/Qeydiyyat/Hər ikisi ----
-    IMEI_COUNTS = (1, 3, 5, 10)
+    IMEI_COUNTS = (1, 2, 3, 5, 10)
     IMEI_MODES = (("decl", "Bəyan"), ("reg", "Qeydiyyat"), ("both", "Hər ikisi"))
 
     def open_imei_menu(self):
@@ -8770,8 +8770,13 @@ class App:
         self._imei_btn.pack(side="left", padx=(0, 4))
         self._tile(row, "Dayandır", self._imei_stop, font=("Segoe UI", 8)).pack(
             side="left", padx=4)
-        self._tile(row, "Kopyala", self._imei_copy, font=("Segoe UI", 8)).pack(
-            side="left", padx=4)
+        copy_btn = self._tile(row, "Kopyala ▾", None, font=("Segoe UI", 8))
+        copy_btn.pack(side="left", padx=4)
+        copy_menu = tk.Menu(w, tearoff=0)
+        copy_menu.add_command(label="IMEI", command=lambda: self._imei_copy(False))
+        copy_menu.add_command(label="IMEI + info", command=lambda: self._imei_copy(True))
+        copy_btn.bind("<Button-1>", lambda ev: copy_menu.tk_popup(
+            copy_btn.winfo_rootx(), copy_btn.winfo_rooty() + copy_btn.winfo_height()))
         self._imei_status = tk.StringVar(value="Hazır")
         tk.Label(row, textvariable=self._imei_status, bg=self.BG, fg=self.MUT,
                  font=("Segoe UI", 7)).pack(side="right")
@@ -9093,11 +9098,14 @@ class App:
             ev.set()
             self._imei_status.set("Dayandırılır…")
 
-    def _imei_copy(self):
-        """Cədvəli tab-ayrılmış kimi mübadilə buferine kopyalayır."""
-        lines = ["IMEI\tBəyan\tQeydiyyat\tQeyd"]
-        for im, b, r, n in self._imei_rows:
-            lines.append(f"{im}\t{b}\t{r}\t{n or ''}")
+    def _imei_copy(self, with_info=True):
+        """Mübadilə buferinə kopyalayır: yalnız IMEI-lər, ya da IMEI + info (tab-ayrılmış)."""
+        if with_info:
+            lines = ["IMEI\tBəyan\tQeydiyyat\tQeyd"]
+            for im, b, r, n in self._imei_rows:
+                lines.append(f"{im}\t{b}\t{r}\t{n or ''}")
+        else:
+            lines = [im for im, *_ in self._imei_rows]
         try:
             self.root.clipboard_clear()
             self.root.clipboard_append("\n".join(lines))
