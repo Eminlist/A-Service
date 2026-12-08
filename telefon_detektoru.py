@@ -1592,7 +1592,7 @@ SOC_NAMES = {
 
 
 def soc_name(text: str):
-    """'SM6375-QRD' → 'Snapdragon 695 (SM6375)'; çip kodu yoxdursa None."""
+    """'SM6375-QRD' → 'Snapdragon 695 ( SM6375 )'; çip kodu yoxdursa None."""
     m = re.search(r"\b(SM\d{4}|SDM\d{3}|MSM\d{4}|MT\d{4})", (text or "").upper())
     if not m:
         return None
@@ -2312,6 +2312,28 @@ def fastboot_reboot() -> int:
     except Exception as e:
         log_error("fastboot_reboot", e)
     return n
+
+
+def adb_supported_csc():
+    """SamFw kimi: telefonun dəstəklədiyi CSC siyahısı ADB-dən oxunur
+    (/optics/configs/carriers və .../single qovluqları). Tapılmasa boş siyahı."""
+    if not ADB_EXE:
+        return []
+    no_window = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    found = set()
+    with _ADB_LOCK:
+        try:
+            cmd = ("for d in /optics/configs/carriers /optics/configs/carriers/single "
+                   "/prism/etc/carriers /prism/etc/carriers/single; do ls $d 2>/dev/null; done")
+            out = subprocess.run([ADB_EXE, "shell", cmd], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=8,
+                                 creationflags=no_window).stdout
+            for name in out.split():
+                if re.fullmatch(r"[A-Z0-9]{3}", name):
+                    found.add(name)
+        except Exception as e:
+            log_error("adb_supported_csc", e)
+    return sorted(found)
 
 
 def adb_reboot() -> int:
@@ -4802,7 +4824,10 @@ def samsung_write_csc(new_csc: str, on_status=None) -> str:
                 answer, last_err = "", e
             log_at(cand, "CSC port yoxlaması AT/ATI -> "
                          + (answer.strip()[:120] or "[CAVAB YOXDUR]"))
-            if "OK" in answer.upper():
+            # SamFw kimi: bəzi firmware-lərdə (S22/Android 16) port ilk sorğuya yalnız
+            # əks-səda verir, amma sonrakı AT+ komandalarına cavab verir — cavabsız
+            # (tam boş) port rədd edilir, əks-səda verən qəbul olunur.
+            if "OK" in answer.upper() or answer.strip():
                 ser, port = s, cand
                 break
             rejected[cand] = " ".join(answer.split())[:60]
@@ -4876,10 +4901,10 @@ def samsung_write_csc(new_csc: str, on_status=None) -> str:
                               first_byte=3.0) or "").strip()
         log_at(port, f"CSC: AT+CFUN=1,1 -> {reboot or '[CAVAB YOXDUR]'}")
         reboot_refused = "ERROR" in reboot.upper() and "OK" not in reboot.upper()
-        if reboot_refused:
-            note("Reboot rədd edildi (PACM) — telefonu əllə yenidən başladın")
-        else:
-            note("Telefon yenidən başlayır…")
+        # S22/Android 16: AT+CFUN=1,1 "ERROR" qaytarsa da telefon yenidən başlayır
+        # (SamFw eyni nəticəni "OK" göstərir) — ona görə rədd yalnız modem
+        # həqiqətən yerində qalarsa elan olunur (aşağıdakı gözləmədən sonra).
+        note("Telefon yenidən başlayır…")
     except Exception as e:
         if _access_denied(e):
             _port_mark_busy(port, e)
@@ -4894,13 +4919,20 @@ def samsung_write_csc(new_csc: str, on_status=None) -> str:
 
     # Modem qayıdana qədər gözlə, sonra CSC-ni YENİDƏN oxu (nəticə təsdiqi).
     confirmed = None
-    end = time.time() + (10 if reboot_refused else 75)
+    end = time.time() + 75
+    dropped = False                 # modem getdi → telefon həqiqətən reboot oldu
     while time.time() < end:
         time.sleep(2.0)
         r = samsung_at_full(port)
-        if r.get("csc"):
+        if not r.get("csc"):
+            dropped = True
+        elif dropped or not reboot_refused:
             confirmed = r
             break
+        elif time.time() > end - 45:
+            break                   # ERROR cavabı + modem getmədi → reboot olmayıb
+    if dropped:
+        reboot_refused = False
     got = (confirmed or {}).get("csc")
     log_at("CSC", f"nəticə: {old_csc or '?'} -> {got or '?'} (gözlənilən {new_csc}); "
                   f"uğursuz əmrlər: {[c for c, _ in fails] or 'yoxdur'}")
@@ -9453,8 +9485,8 @@ class App:
                  wraplength=220, justify="left").pack(anchor="w", padx=10)
         
         # Bilinen CSC kodları dropdown-u + əl ilə yazmaq imkanı
-        csc_codes = sorted(CSC_NAMES.keys())
-        csc_display = [f"{code} — {CSC_NAMES[code]}" for code in csc_codes]
+        csc_codes = adb_supported_csc() or sorted(CSC_NAMES.keys())
+        csc_display = [f"{code} — {CSC_NAMES.get(code, 'telefon dəstəkləyir')}" for code in csc_codes]
         csc_var = tk.StringVar(value=csc_display[0] if csc_display else "")
         
         combo = ttk.Combobox(win, textvariable=csc_var, values=csc_display,
