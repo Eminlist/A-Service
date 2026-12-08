@@ -208,6 +208,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 import tkinter.font as tkfont
 
+UI_FONT = "Times New Roman"   # interfeys şrifti; telefon məlumatı/cədvəl/tarixçə Consolas qalır
+
 # Xəta baş verərsə, exe-nin yanında log faylına yazırıq ki, izlənilə bilsin
 # (--windowed rejimdə konsol olmadığı üçün başqa yolla xətanı görmək olmaz)
 _base_dir = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
@@ -229,6 +231,7 @@ LOG_PATH = os.path.join(LOG_DIR, "telefon_detektoru_log.txt")
 # portativ rejim: ayarlar EXE yanında saxlanır, kompüterdə iz qalmır.
 _SETTINGS_DEFAULT = {"autoupdate": True, "sound": True, "hotkey": True, "lang": "az",
                       "theme": "dark", "accent": "green", "detail": True, "beyan": True,
+                      "info_theme": "auto", "info_accent": "auto", "info_bg": True,   # balaca info pəncərəsi: öz tema/rəngi
                       "start_mini": True,   # açılışda küncdə gizli başla (standart)
                       "keepalive": True,    # my.gov.az sessiyasını aktiv saxla
                       "keepalive_s": 60,    # toxunma aralığı (saniyə)
@@ -1063,6 +1066,7 @@ ACCENTS = {
     "amber": ("Sarı", "#ffc94a", "#b07a00"),
     "purple": ("Bənövşəyi", "#b583ff", "#7a43c7"),
     "red": ("Qırmızı", "#ff7a7a", "#cc2f2f"),
+    "white": ("Ağ", "#ffffff", "#3a3a3a"),      # açıq temada ağ yazı görünməz — tünd boz
 }
 THEMES = {
     "dark": {"BG": "#16181d", "BAR_BG": "#1b1e24", "BTN_BG": "#20232a",
@@ -8059,7 +8063,7 @@ class App:
         # Fon şəffaf (CLEAR_BG Windows tərəfindən görünməz edilir), yazı qızılı
         # + nazik qara kontur (açıq fonda da oxunsun). Label kontur verə bilmədiyi
         # üçün Canvas işlədirik.
-        self._mini_font = tkfont.Font(root=root, family="Segoe UI", size=11, weight="bold")
+        self._mini_font = tkfont.Font(root=root, family=UI_FONT, size=11, weight="bold")
         self.mini = tk.Canvas(root, bg=self.CLEAR_BG, highlightthickness=0, bd=0,
                               width=self.MINI_W, height=self.MINI_H, cursor="hand2")
         self._draw_mini()
@@ -8088,13 +8092,13 @@ class App:
         bar.pack(fill="x")
         bar.pack_propagate(False)
         dot = tk.Label(bar, text="●", bg=self.BAR_BG, fg=self.ACCENT,
-                       font=("Segoe UI", 7))
+                       font=(UI_FONT, 7))
         dot.pack(side="left", padx=(9, 5))
         brand = tk.Label(bar, text="A-SERVICE", bg=self.BAR_BG, fg=self.INFO_FG,
-                         font=("Segoe UI", 8, "bold"))
+                         font=(UI_FONT, 8, "bold"))
         brand.pack(side="left")
         close_lbl = tk.Label(bar, text="✕", bg=self.BAR_BG, fg=self.MUT,
-                             font=("Segoe UI", 8), cursor="hand2")
+                             font=(UI_FONT, 8), cursor="hand2")
         close_lbl.pack(side="right", padx=7)
         close_lbl.bind("<Button-1>", lambda e: self.on_close())
         close_lbl.bind("<Enter>", lambda e: close_lbl.config(fg="#ff6b6b"))
@@ -8106,7 +8110,7 @@ class App:
         gear.bind("<Enter>", lambda e: gear.config(fg=self.ACCENT))
         gear.bind("<Leave>", lambda e: gear.config(fg=self.MUT))
         ver_chip = tk.Label(bar, text=APP_VERSION, bg=self.BTN_BG, fg=self.MUT,
-                            font=("Segoe UI", 7), padx=6, pady=1)
+                            font=(UI_FONT, 7), padx=6, pady=1)
         ver_chip.pack(side="right", padx=(0, 7))
         self._drag = (0, 0)
         for w in (bar, dot, brand):
@@ -8139,13 +8143,13 @@ class App:
         # Qeydiyyat / CSC / Yenilə: bir sətirdə yan-yana.
         action_row = tk.Frame(self.full, bg=self.BG)
         action_row.pack(fill="x", padx=6, pady=(6, 0))
-        self._tile(action_row, "Qeydiyyat", self.check_imei, font=("Segoe UI", 7)).pack(
+        self._tile(action_row, "Qeydiyyat", self.check_imei, font=(UI_FONT, 7)).pack(
             side="left", expand=True, fill="x", padx=(0, 2))
-        self._tile(action_row, "CSC", self.change_csc_dialog, font=("Segoe UI", 7)).pack(
+        self._tile(action_row, "CSC", self.change_csc_dialog, font=(UI_FONT, 7)).pack(
             side="left", expand=True, fill="x", padx=2)
-        self._tile(action_row, "İMEI", self.open_imei_menu, font=("Segoe UI", 7)).pack(
+        self._tile(action_row, "İMEI", self.open_imei_menu, font=(UI_FONT, 7)).pack(
             side="left", expand=True, fill="x", padx=2)
-        self._tile(action_row, "Yenilə", self.refresh_devices, font=("Segoe UI", 7)).pack(
+        self._tile(action_row, "Yenilə", self.refresh_devices, font=(UI_FONT, 7)).pack(
             side="left", expand=True, fill="x", padx=(2, 0))
 
         # Sessiya nəzarəti əsas ekranda GÖSTƏRİLMİR — yalnız Ayarlar pəncərəsində
@@ -8164,12 +8168,12 @@ class App:
         d_row = tk.Frame(self.full, bg=self.BG)
         d_row.pack(side="bottom", fill="x", padx=6, pady=(0, 6))
         self.btn_d_ro = tk.Button(d_row, text="D: yalnız oxu", command=lambda: self.set_d_mode(True),
-                                  font=("Segoe UI", 8), relief="flat", borderwidth=0,
+                                  font=(UI_FONT, 8), relief="flat", borderwidth=0,
                                   highlightthickness=1, highlightbackground=self.LINE,
                                   highlightcolor=self.LINE, cursor="hand2", padx=6, pady=5)
         self.btn_d_ro.pack(side="left", expand=True, fill="x", padx=(0, 3))
         self.btn_d_rw = tk.Button(d_row, text="D: yaz + oxu", command=lambda: self.set_d_mode(False),
-                                  font=("Segoe UI", 8), relief="flat", borderwidth=0,
+                                  font=(UI_FONT, 8), relief="flat", borderwidth=0,
                                   highlightthickness=1, highlightbackground=self.LINE,
                                   highlightcolor=self.LINE, cursor="hand2", padx=6, pady=5)
         self.btn_d_rw.pack(side="left", expand=True, fill="x", padx=(3, 0))
@@ -8399,7 +8403,7 @@ class App:
         c.config(width=w, height=h)
         c.create_rectangle(0, 0, w - 1, h - 1, fill=self.BG, outline=self.ACCENT)
         c.create_text(w // 2, h // 2, text="A-SERVICE", fill=self.INFO_FG,
-                      font=("Segoe UI", 10, "bold"))
+                      font=(UI_FONT, 10, "bold"))
         left, top, right, bottom = self._monitor_rect_tk()
         py = self.root.winfo_pointery()
         y = max(top, min(py - h // 2, bottom - h))      # siçan yazının ortasında qalsın
@@ -8425,7 +8429,7 @@ class App:
         c = self.mini
         c.delete("all")
         c.config(width=w, height=h)
-        f = ("Segoe UI", 9, "bold")
+        f = (UI_FONT, 9, "bold")
         for i, ch in enumerate(letters):
             x, y = w // 2, 4 + step // 2 + i * step
             for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
@@ -8660,10 +8664,10 @@ class App:
         # Rejim indikatoru: "hover" üçün kiçik "H", "click" üçün "C"
         mode = settings().get("badge_mode", "click")
         if mode == "hover":
-            c.create_text(cx, cy + 22, text="H", font=("Segoe UI", 6, "bold"),
+            c.create_text(cx, cy + 22, text="H", font=(UI_FONT, 6, "bold"),
                           fill=self.ACCENT)
         else:
-            c.create_text(cx, cy + 22, text="C", font=("Segoe UI", 6, "bold"),
+            c.create_text(cx, cy + 22, text="C", font=(UI_FONT, 6, "bold"),
                           fill=self.MUT)
 
     def _setup_mini_bindings(self):
@@ -8774,7 +8778,7 @@ class App:
         except Exception:
             return False
 
-    def _tile(self, parent, text, cmd, font=("Segoe UI", 8)):
+    def _tile(self, parent, text, cmd, font=(UI_FONT, 8)):
         """Düz (flat) plitə düyməsi: tünd fon, nazik haşiyə, açıq yazı."""
         return tk.Button(
             parent, text=text, command=cmd, font=font,
@@ -8794,11 +8798,11 @@ class App:
         parts = [p.strip() for p in text.split("|") if p.strip()]
         if len(parts) <= 1:
             tk.Label(f, text=L(text), bg=self.BG, fg=self.STATUS_FG,
-                     anchor="w", font=("Segoe UI", 7)).pack(side="left")
+                     anchor="w", font=(UI_FONT, 7)).pack(side="left")
             return
         for p in parts:
             tk.Label(f, text=L(p), bg=self.BTN_BG, fg=self.STATUS_FG,
-                     font=("Segoe UI", 7), padx=6, pady=1,
+                     font=(UI_FONT, 7), padx=6, pady=1,
                      highlightthickness=1, highlightbackground=self.LINE,
                      highlightcolor=self.LINE).pack(side="left", padx=(0, 5))
 
@@ -8843,7 +8847,7 @@ class App:
         win.configure(bg=self.BG)
         win.geometry(f"+{max(0, self._right - self.FULL_W - 330)}+{self._top}")
         tk.Label(win, text="Ayarlar", bg=self.BG, fg=self.ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
+                 font=(UI_FONT, 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
         self._set_btns = {}
         grid = tk.Frame(win, bg=self.BG)
         grid.pack(fill="x", padx=10, pady=2)
@@ -8862,37 +8866,58 @@ class App:
         row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(4, 0))
         tk.Label(row, text="Sessiya yoxlama aralığı:", bg=self.BG, fg=self.MUT,
-                 font=("Segoe UI", 8)).pack(side="left")
-        self._ka_btn = self._tile(row, "", self.cycle_keepalive_s, font=("Segoe UI", 8))
+                 font=(UI_FONT, 8)).pack(side="left")
+        self._ka_btn = self._tile(row, "", self.cycle_keepalive_s, font=(UI_FONT, 8))
         self._ka_btn.pack(side="left", padx=(6, 0))
         row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(4, 0))
         self._an_btn = self._tile(row, "Sessiya analizi", self.toggle_session_analysis,
-                                  font=("Segoe UI", 8))
+                                  font=(UI_FONT, 8))
         self._an_btn.pack(side="left")
         self._tile(row, "İMEI linki", self.change_imei_url_dialog,
-                   font=("Segoe UI", 8)).pack(side="left", padx=(6, 0))
+                   font=(UI_FONT, 8)).pack(side="left", padx=(6, 0))
         self._an_lbl = tk.Label(row, text=getattr(self, "_an_text", ""), bg=self.BG, fg=self.MUT,
-                                font=("Segoe UI", 8), wraplength=190, justify="left")
+                                font=(UI_FONT, 8), wraplength=190, justify="left")
         self._an_lbl.pack(side="left", padx=(6, 0))
         row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(8, 2))
-        tk.Label(row, text="Tema:", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(row, text="Tema:", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8)).pack(side="left")
         for mode, txt in (("dark", "Tünd"), ("light", "Açıq")):
             self._tile(row, txt, lambda m=mode: self.set_theme(theme=m)).pack(side="left", padx=(6, 0))
         row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(4, 2))
-        tk.Label(row, text="Rəng:", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(row, text="Rəng:", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8)).pack(side="left")
         for key, (name, dark_hex, _light) in ACCENTS.items():
             sw = tk.Button(row, text=name[0], width=3, bg=dark_hex, fg="#101010",
                            activebackground=dark_hex, relief="flat", borderwidth=0,
-                           font=("Segoe UI", 8, "bold"), cursor="hand2",
+                           font=(UI_FONT, 8, "bold"), cursor="hand2",
                            command=lambda k=key: self.set_theme(accent=k))
             sw._keep = True      # rəng nümunəsi temaya görə dəyişməsin
             sw.pack(side="left", padx=(6, 0))
         row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(8, 2))
+        tk.Label(row, text="İnfo tema:", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8)).pack(side="left")
+        for mode, txt in (("auto", "Avto"), ("dark", "Tünd"), ("light", "Açıq")):
+            self._tile(row, txt, lambda m=mode: self.set_info_style(theme=m)).pack(side="left", padx=(6, 0))
+        row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(4, 2))
-        tk.Label(row, text="Dil:", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(row, text="İnfo fon:", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8)).pack(side="left")
+        for flag, txt in ((True, "Fonlu"), (False, "Fonsuz")):
+            self._tile(row, txt, lambda f=flag: self.set_info_style(bg=f)).pack(side="left", padx=(6, 0))
+        row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(4, 2))
+        tk.Label(row, text="İnfo rəng:", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8)).pack(side="left")
+        self._tile(row, "Avto", lambda: self.set_info_style(accent="auto")).pack(side="left", padx=(6, 0))
+        for key, (name, dark_hex, _light) in ACCENTS.items():
+            sw = tk.Button(row, text=name[0], width=2, bg=dark_hex, fg="#101010",
+                           activebackground=dark_hex, relief="flat", borderwidth=0,
+                           font=(UI_FONT, 8, "bold"), cursor="hand2",
+                           command=lambda k=key: self.set_info_style(accent=k))
+            sw._keep = True
+            sw.pack(side="left", padx=(4, 0))
+        row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(4, 2))
+        tk.Label(row, text="Dil:", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8)).pack(side="left")
         self._lang_btns = {}
         for lg in ("az", "ru", "en"):
             b = self._tile(row, LANG_NAMES[lg], lambda l=lg: self.set_language(l))
@@ -8928,7 +8953,7 @@ class App:
         self._render()
         pt = getattr(self, "_popup_text", None)
         if pt and getattr(self, "_info_win", None) is not None and self._info_win.winfo_exists():
-            self._info_lbl.config(text=localize_block(pt))
+            self._set_info_text(pt)
             self._fit_info_popup()
         ht = getattr(self, "_hist_text", None)
         if ht is not None and ht.winfo_exists():
@@ -9007,11 +9032,11 @@ class App:
         fr.pack(fill="both", padx=10, pady=(0, 10))
         self._hist_q = tk.StringVar()
         ent = tk.Entry(fr, textvariable=self._hist_q, bg=self.BTN_BG, fg=self.ACCENT,
-                       insertbackground=self.ACCENT, relief="flat", font=("Segoe UI", 9),
+                       insertbackground=self.ACCENT, relief="flat", font=(UI_FONT, 9),
                        highlightthickness=1, highlightbackground=self.LINE,
                        highlightcolor=self.ACCENT)
         ent.pack(fill="x", pady=(0, 4), ipady=3)
-        self._hist_head = tk.Label(fr, text="", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8),
+        self._hist_head = tk.Label(fr, text="", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8),
                                    anchor="w")
         self._hist_head.pack(fill="x")
         box = tk.Frame(fr, bg=self.BG)
@@ -9101,18 +9126,18 @@ class App:
         w.resizable(False, False)
         pad = 8
         tk.Label(w, text="IMEI — yalnız rəqəm, hər sahəyə TAM 15 rəqəm",
-                 bg=self.BG, fg=self.STATUS_FG, font=("Segoe UI", 8)).pack(
+                 bg=self.BG, fg=self.STATUS_FG, font=(UI_FONT, 8)).pack(
             anchor="w", padx=pad, pady=(pad, 2))
 
         cnt_row = tk.Frame(w, bg=self.BG)
         cnt_row.pack(fill="x", padx=pad, pady=(0, 4))
         tk.Label(cnt_row, text="Sahə sayı:", bg=self.BG, fg=self.MUT,
-                 font=("Segoe UI", 8)).pack(side="left")
+                 font=(UI_FONT, 8)).pack(side="left")
         self._imei_cnt_btns = {}
         self._imei_n = getattr(self, "_imei_n", 1)
         for n in self.IMEI_COUNTS:
             b = self._tile(cnt_row, str(n), lambda k=n: self._imei_set_count(k),
-                           font=("Segoe UI", 8))
+                           font=(UI_FONT, 8))
             b.pack(side="left", padx=(4, 0))
             self._imei_cnt_btns[n] = b
 
@@ -9136,24 +9161,24 @@ class App:
         mode_row = tk.Frame(w, bg=self.BG)
         mode_row.pack(fill="x", padx=pad, pady=(0, 4))
         tk.Label(mode_row, text="Yoxlama:", bg=self.BG, fg=self.MUT,
-                 font=("Segoe UI", 8)).pack(side="left")
+                 font=(UI_FONT, 8)).pack(side="left")
         if not hasattr(self, "_imei_mode"):
             self._imei_mode = tk.StringVar(value="both")
         self._imei_mode_btns = {}
         for key, txt in self.IMEI_MODES:
             b = self._tile(mode_row, txt, lambda k=key: self._imei_set_mode(k),
-                           font=("Segoe UI", 8))
+                           font=(UI_FONT, 8))
             b.pack(side="left", padx=(4, 0))
             self._imei_mode_btns[key] = b
         self._imei_mode_ui()
 
         row = tk.Frame(w, bg=self.BG)
         row.pack(fill="x", padx=pad, pady=(0, 6))
-        self._imei_btn = self._tile(row, "Yoxla", self._imei_start, font=("Segoe UI", 8))
+        self._imei_btn = self._tile(row, "Yoxla", self._imei_start, font=(UI_FONT, 8))
         self._imei_btn.pack(side="left", padx=(0, 4))
-        self._tile(row, "Dayandır", self._imei_stop, font=("Segoe UI", 8)).pack(
+        self._tile(row, "Dayandır", self._imei_stop, font=(UI_FONT, 8)).pack(
             side="left", padx=4)
-        copy_btn = self._tile(row, "Kopyala ▾", None, font=("Segoe UI", 8))
+        copy_btn = self._tile(row, "Kopyala ▾", None, font=(UI_FONT, 8))
         copy_btn.pack(side="left", padx=4)
         copy_menu = tk.Menu(w, tearoff=0)
         copy_menu.add_command(label="IMEI", command=lambda: self._imei_copy(False))
@@ -9162,7 +9187,7 @@ class App:
             copy_btn.winfo_rootx(), copy_btn.winfo_rooty() + copy_btn.winfo_height()))
         self._imei_status = tk.StringVar(value="Hazır")
         tk.Label(row, textvariable=self._imei_status, bg=self.BG, fg=self.MUT,
-                 font=("Segoe UI", 7)).pack(side="right")
+                 font=(UI_FONT, 7)).pack(side="right")
         self._imei_out = tk.Text(w, height=12, width=46, bg=self.BG, fg=self.INFO_FG,
                                  relief="flat", highlightthickness=1,
                                  highlightbackground=self.LINE, font=("Consolas", 9),
@@ -9704,13 +9729,13 @@ class App:
         state = self._d_readonly()
         # Aktiv rejim aydın görünür: "✔" işarəsi + rəng. Yalnız oxu = firuzəyi, yaz+oxu = narıncı.
         ro_on = dict(bg="#15302b", fg=self.ACCENT, activebackground="#15302b",
-                     activeforeground=self.ACCENT, font=("Segoe UI", 8, "bold"),
+                     activeforeground=self.ACCENT, font=(UI_FONT, 8, "bold"),
                      highlightbackground=self.ACCENT, highlightcolor=self.ACCENT, highlightthickness=2)
         rw_on = dict(bg="#2e2514", fg=self.WARN, activebackground="#2e2514",
-                     activeforeground=self.WARN, font=("Segoe UI", 8, "bold"),
+                     activeforeground=self.WARN, font=(UI_FONT, 8, "bold"),
                      highlightbackground=self.WARN, highlightcolor=self.WARN, highlightthickness=2)
         idle = dict(bg=self.BTN_BG, fg=self.MUT, activebackground=self.BTN_ACTIVE_BG,
-                    activeforeground=self.INFO_FG, font=("Segoe UI", 8),
+                    activeforeground=self.INFO_FG, font=(UI_FONT, 8),
                     highlightbackground=self.LINE, highlightcolor=self.LINE, highlightthickness=1)
         self.btn_d_ro.config(state="normal", text=("✔ " if state is True else "") + "D: yalnız oxu",
                              **(ro_on if state is True else idle))
@@ -9910,7 +9935,7 @@ class App:
         win.configure(bg=self.BG)
         win.geometry(f"+{max(0, self.root.winfo_x() - 240)}+{self.root.winfo_y() + 40}")
         tk.Label(win, text="Hansı rejimə salınsın?", bg=self.BG, fg=self.ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
+                 font=(UI_FONT, 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
         self._busy = True
         win.protocol("WM_DELETE_WINDOW", lambda: self._close_mode_win())
         for mode, txt in (("normal", "Normal (yenidən başlat)"),
@@ -9941,9 +9966,9 @@ class App:
         win.configure(bg=self.BG)
         win.geometry(f"+{max(0, self.root.winfo_x() - 240)}+{self.root.winfo_y() + 40}")
         tk.Label(win, text="Yeni CSC (3 hərf, məs: XAA):", bg=self.BG, fg=self.ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
+                 font=(UI_FONT, 10, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
         tk.Label(win, text="DİQQƏT: telefon yenidən başlayacaq. Sınanmamış əməliyyatdır.",
-                 bg=self.BG, fg="#ff6b6b", font=("Segoe UI", 8),
+                 bg=self.BG, fg="#ff6b6b", font=(UI_FONT, 8),
                  wraplength=220, justify="left").pack(anchor="w", padx=10)
         
         # Bilinen CSC kodları dropdown-u + əl ilə yazmaq imkanı
@@ -9957,12 +9982,12 @@ class App:
             if not csc_codes:
                 csc_codes, csc_src = sorted(CSC_NAMES.keys()), "ümumi siyahı"
         tk.Label(win, text=f"{csc_model or 'model bilinmir'} — mənbə: {csc_src}", bg=self.BG,
-                 fg=self.MUT, font=("Segoe UI", 8)).pack(anchor="w", padx=10)
+                 fg=self.MUT, font=(UI_FONT, 8)).pack(anchor="w", padx=10)
         csc_display = [f"{code} — {CSC_NAMES.get(code, L('telefon dəstəkləyir'))}" for code in csc_codes]
         csc_var = tk.StringVar(value=csc_display[0] if csc_display else "")
         
         combo = ttk.Combobox(win, textvariable=csc_var, values=csc_display,
-                             font=("Segoe UI", 10), state="normal", width=28)
+                             font=(UI_FONT, 10), state="normal", width=28)
         combo.pack(fill="x", padx=10, pady=(4, 8))
         combo.focus_set()
         
@@ -10149,8 +10174,7 @@ class App:
         if new:
             self._show_info_popup(text)
         elif alive and text != self._popup_text:
-            self._info_lbl.config(text=localize_block(text))
-            self._popup_text = text
+            self._set_info_text(text)
             self._fit_info_popup()
             self._arm_popup_timer()
 
@@ -10172,18 +10196,110 @@ class App:
                 win.attributes("-alpha", 0.97)
             except tk.TclError:
                 pass
-            win.configure(bg=self.LINE)
-            self._info_lbl = tk.Label(win, bg=self.BG, fg=self.INFO_FG,
+            _ibg, _iline, _ifg = self._info_colors()
+            win.configure(bg=_iline)
+            self._info_lbl = tk.Label(win, bg=_ibg, fg=_ifg,
                                       font=("Consolas", 11), justify="left",
                                       anchor="w", padx=12, pady=9, wraplength=460)
             self._info_lbl.pack(fill="both", expand=True, padx=1, pady=1)
             self._info_lbl._i18n_skip = True    # blok mətni: etiketlər localize_block ilə
-        self._info_lbl.config(text=localize_block(text))
+            self._info_cv = tk.Canvas(win, highlightthickness=0, bd=0)
+            win._keep = self._info_lbl._keep = self._info_cv._keep = True    # əsas temanın rəng dəyişməsi toxunmasın
         self._popup_text = text
+        self._apply_info_colors()
+        self._set_info_text(text)
         self._fit_info_popup()
         win.deiconify()
         win.lift()
         self._arm_popup_timer()
+
+    def _info_colors(self):
+        """Balaca info pəncərəsinin (fon, haşiyə, yazı) rəngləri: öz tema/rəng seçimi,
+        "auto" olanda əsas temaya uyğun."""
+        st = settings()
+        main = st.get("theme") if st.get("theme") in THEMES else "dark"
+        mode = st.get("info_theme") if st.get("info_theme") in THEMES else main
+        th = THEMES[mode]
+        key = st.get("info_accent")
+        if key in ACCENTS:
+            fg = ACCENTS[key][2 if mode == "light" else 1]
+        elif mode == main:
+            fg = self.INFO_FG
+        else:
+            _n, dk, lt = ACCENTS.get(st.get("accent"), ACCENTS["green"])
+            fg = lt if mode == "light" else dk
+        return th["BG"], th["LINE"], fg
+
+    def _apply_info_colors(self):
+        win = getattr(self, "_info_win", None)
+        if win is None or not win.winfo_exists():
+            return
+        bg, line, fg = self._info_colors()
+        cv = self._info_cv
+        if settings().get("info_bg", True):
+            win.configure(bg=line)
+            self._info_lbl.configure(bg=bg, fg=fg)
+            cv.pack_forget()
+            if not self._info_lbl.winfo_manager():
+                self._info_lbl.pack(fill="both", expand=True, padx=1, pady=1)
+            try:
+                win.attributes("-transparentcolor", "")
+            except tk.TclError:
+                pass
+        else:
+            # fonsuz: pəncərə şəffaf rəngdədir, yazı kontur ilə çəkilir (hər fonda oxunur)
+            key = self.INFO_KEY
+            win.configure(bg=key)
+            cv.configure(bg=key)
+            self._info_lbl.pack_forget()
+            if not cv.winfo_manager():
+                cv.pack()
+            try:
+                win.attributes("-transparentcolor", key)
+            except tk.TclError:
+                pass
+        self._draw_info_cv(getattr(self, "_popup_text", ""))
+
+    INFO_KEY = "#010203"     # fonsuz info: bu rəng şəffaf olur
+
+    def _draw_info_cv(self, text):
+        """Fonsuz rejimdə info mətni: kontur + yazı."""
+        cv = self._info_cv
+        cv.delete("all")
+        if settings().get("info_bg", True):
+            return
+        _bg, _line, fg = self._info_colors()
+        lines = localize_block(text or "").split("\n")
+        f = tkfont.Font(root=self.root, family="Consolas", size=11)
+        ls = f.metrics("linespace")
+        w = max([f.measure(l) for l in lines] + [40]) + 16
+        h = ls * len(lines) + 12
+        cv.configure(width=w, height=h)
+        lum = int(fg[1:3], 16) * 0.3 + int(fg[3:5], 16) * 0.59 + int(fg[5:7], 16) * 0.11
+        edge = "#000000" if lum > 128 else "#ffffff"
+        for i, line in enumerate(lines):
+            x, y = 8, 6 + i * ls
+            for dx, dy in ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)):
+                cv.create_text(x + dx, y + dy, text=line, anchor="nw", font=f, fill=edge)
+            cv.create_text(x, y, text=line, anchor="nw", font=f, fill=fg)
+
+    def _set_info_text(self, text):
+        self._info_lbl.config(text=localize_block(text))
+        self._popup_text = text
+        self._draw_info_cv(text)
+
+    def set_info_style(self, theme=None, accent=None, bg=None):
+        """Ayarlar: info pəncərəsinin temasını / yazı rəngini seç ("auto" = əsas tema)."""
+        if theme:
+            settings()["info_theme"] = theme
+        if accent:
+            settings()["info_accent"] = accent
+        if bg is not None:
+            settings()["info_bg"] = bg
+        save_settings()
+        self._apply_info_colors()
+        # nümunə: dəyişikliyi görmək üçün pəncərə qısa müddət açılır
+        self._show_info_popup(getattr(self, "_popup_text", "") or "Model : Samsung A22")
 
     def _fit_info_popup(self):
         """Pəncərəni məzmuna göre ölçüb sağ kənar zolağının yanında yerleşdirir."""
@@ -10194,10 +10310,10 @@ class App:
         w = max(170, win.winfo_reqwidth())
         h = max(40, win.winfo_reqheight())
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        bx, by = self._mini_pos()          # sağ kənar zolağı
-        # popup zolağın SOL tərəfində, üstü ilə eyni hizada çıxır
-        x = max(0, bx - w - 6)
-        y = max(6, min(by - 8, sh - h - 48))
+        # həmişə sağ yuxarı küncdə (nişan harada olursa olsun)
+        left, top, right, _bottom = self._monitor_rect_tk()
+        x = max(left, right - w - 6)
+        y = top + 6
         win.geometry(f"{w}x{h}+{x}+{y}")
 
     def _arm_popup_timer(self):
@@ -10448,13 +10564,24 @@ class App:
         self.root.after(60000, self._update_tick)
 
     # ---- İMEI yoxlama linkini dəyişmək (sual-cavabla) ----
-    IMEI_QUIZ = (
+    IMEI_QUIZ_RESERVE = (   # ehtiyatda (hazırda işlənmir): paytaxt sualları
         ("Ouagadougou (Vaqaduqu) hansı ölkənin paytaxtıdır?", ("burkina faso", "burkina-faso", "burkinafaso", "буркина-фасо", "буркина фасо")),
         ("Gitega (Giteqa) hansı ölkənin paytaxtıdır?", ("burundi", "бурунди")),
         ("Burundinin paytaxtı hansı şəhərdir?", ("gitega", "giteqa", "bujumbura", "bucumbura", "гитега", "бужумбура")),
         ("Tegucigalpa (Tequsiqalpa) hansı ölkənin paytaxtıdır?", ("honduras", "гондурас")),
         ("Mbabane hansı ölkənin paytaxtıdır?", ("esvatini", "eswatini", "svaziland", "swaziland", "эсватини", "свазиленд")),
     )
+
+    @staticmethod
+    def _math_quiz():
+        """Link dəyişmə sualı: toplama və ya çıxma (məs. 17 + 13 = ?). Cavab həmişə müsbət tam ədəddir."""
+        import random
+        if random.random() < 0.5:
+            a, b = random.randint(10, 99), random.randint(10, 99)
+            return f"{a} + {b} = ?", (str(a + b),)
+        a = random.randint(20, 99)
+        b = random.randint(10, a - 1)
+        return f"{a} - {b} = ?", (str(a - b),)
 
     @staticmethod
     def _norm_answer(t):
@@ -10472,18 +10599,18 @@ class App:
         win.resizable(False, False)
         win.configure(bg=self.BG)
         win.geometry(f"+{max(0, self.root.winfo_x() - 380)}+{self.root.winfo_y() + 60}")
-        q, answers = random.choice(self.IMEI_QUIZ)
+        q, answers = self._math_quiz()
         ok = {self._norm_answer(a) for a in answers}
         box = tk.Frame(win, bg=self.BG)
         box.pack(fill="both", padx=12, pady=10)
         tk.Label(box, text="Dəyişmək üçün suala cavab verin:", bg=self.BG, fg=self.ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        tk.Label(box, text=q, bg=self.BG, fg=self.INFO_FG, font=("Segoe UI", 10),
+                 font=(UI_FONT, 10, "bold")).pack(anchor="w")
+        tk.Label(box, text=q, bg=self.BG, fg=self.INFO_FG, font=(UI_FONT, 10),
                  wraplength=420, justify="left").pack(anchor="w", pady=(4, 4))
-        ent = tk.Entry(box, font=("Segoe UI", 10), width=48)
+        ent = tk.Entry(box, font=(UI_FONT, 10), width=48)
         ent.pack(anchor="w")
         ent.focus_set()
-        msg = tk.Label(box, text="", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8),
+        msg = tk.Label(box, text="", bg=self.BG, fg=self.MUT, font=(UI_FONT, 8),
                        wraplength=420, justify="left")
         msg.pack(anchor="w", pady=(4, 4))
         btns = tk.Frame(box, bg=self.BG)
