@@ -7214,6 +7214,10 @@ class GovImeiChecker:
                  "function(e){return (e.innerText||'').trim().toLocaleLowerCase('az')==='bağla';})[0];"
                  "if(b){b.click();return 1;}return 0;})()")
 
+    _HAS_CLOSE_JS = ("!![].slice.call(document.querySelectorAll('button,a')).filter("
+                     "function(e){return (e.innerText||'').trim().toLocaleLowerCase('az')==='bağla'"
+                     "&&e.offsetParent!==null;})[0]")
+
     _CLEAR_JS = """(function(){
       var i=document.querySelector('input[name="imei" i],input[placeholder*="imei" i],input[id*="imei" i],input[aria-label*="imei" i]');
       if(!i)return 0;
@@ -7224,8 +7228,7 @@ class GovImeiChecker:
     def _close_modal_once(self):
         """Nəticə pəncərəsi açıqdırsa BİR kliklə bağla (səhifə yenidən AÇILMIR)."""
         try:
-            if self._js(self._HAS_INPUT_JS):
-                return False        # sahə artıq görünür — bağlamağa ehtiyac yox
+            # Sahə modalın arxasında da görünə bilir — «Bağla» varsa HƏMİŞƏ bas
             return bool(self._js(self._CLOSE_JS))
         except Exception:
             return False
@@ -7243,7 +7246,18 @@ class GovImeiChecker:
             return None
         if self._js(self._FILL_JS % json.dumps(imei)) != "ok":
             return None
+        # Köhnə nəticə modalı tam bağlansın — yoxsa eyni nəticəli ardıcıl IMEI-lər
+        # (məs. ikisi də «Olunub») mətn dəyişməsi kimi tanınmır
+        for _ in range(12):
+            if not self._js(self._HAS_CLOSE_JS):
+                break
+            self._js(self._CLOSE_JS)
+            time.sleep(0.25)
+        modal_before = bool(self._js(self._HAS_CLOSE_JS))
         before = self._js(self._TEXT_JS) or ""
+        # Cavab sayğacı: yeni şəbəkə sorğusu = yeni cavab (nəticə mətni əvvəlkiylə eyni
+        # ola bilər, məs. ardıcıl iki «Olunub»)
+        self._js("performance.clearResourceTimings()")
         self._js(self._CLICK_JS)
         log_at("GOV", f"göndərildi {imei} (+{(time.perf_counter() - t0) * 1000:.0f} ms)")
         limit = 60 if visible else 8   # captcha pəncərəsində 60s, gizlində 8s (əvvəl 240/12)
@@ -7251,7 +7265,12 @@ class GovImeiChecker:
         while time.time() < end:
             time.sleep(0.1)
             text = self._js(self._TEXT_JS) or ""
-            if text != before and any(re.search(k, text, re.I) for k in keywords):
+            fresh = text != before or (not modal_before and self._js(self._HAS_CLOSE_JS))
+            if not fresh and (self._js("performance.getEntriesByType('resource').length") or 0) > 0:
+                time.sleep(0.5)          # sorğu gəldi — nəticənin yazılmasını gözlə
+                text = self._js(self._TEXT_JS) or ""
+                fresh = True
+            if fresh and any(re.search(k, text, re.I) for k in keywords):
                 log_at("GOV", f"cavab {imei}: {(time.perf_counter() - t0) * 1000:.0f} ms")
                 return text
             if loose and text != before:
@@ -7501,6 +7520,10 @@ class GovImeiChecker:
             try:
                 self._close_modal_once()
                 text = self._submit(imei, kw, False)
+                if text is None:            # toplu rejimdə modal gec bağlanır — bir təkrar
+                    time.sleep(1.0)
+                    self._close_modal_once()
+                    text = self._submit(imei, kw, False)
             except _GovCaptcha:
                 res["note"] = "bəyan: captcha çıxdı — dayandırıldı"
                 res["stopped"] = True
@@ -7562,6 +7585,10 @@ class GovImeiChecker:
             self._close_modal_once()        # əvvəlki nəticə açıqdırsa bir kliklə bağla
             try:
                 text = self._submit(imei, kw, False)
+                if text is None:            # bir təkrar cəhd
+                    time.sleep(1.0)
+                    self._close_modal_once()
+                    text = self._submit(imei, kw, False)
             except _GovCaptcha:
                 res["note"] = "qeydiyyat: captcha çıxdı — dayandırıldı"
                 res["stopped"] = True
