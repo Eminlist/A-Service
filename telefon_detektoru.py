@@ -7348,7 +7348,12 @@ class GovImeiChecker:
                     local["stopped"] = True
                 except Exception as e:
                     log_error(f"gov_{kind}_loop", e)
-                    local["note"] = f"{kind}: xəta — {e}"
+                    if isinstance(e, OSError):
+                        # WinError 10053/10054 və ya "ws bağlandı": Chrome pəncərəsi bağlanıb
+                        local["note"] = (f"{kind}: Chrome bağlantısı qopdu — "
+                                         f"pəncərəni bağlamayın, təkrar yoxlayın")
+                    else:
+                        local["note"] = f"{kind}: xəta — {e}"
                 log_at("GOV", f"{kind} səhifəsi bitdi: "
                               f"{(time.perf_counter() - t0):.2f} s")
                 return kind, local
