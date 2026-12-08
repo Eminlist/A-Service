@@ -8032,6 +8032,8 @@ class App:
         self._poll_d()
         if settings().get("hotkey", True):
             HotkeyThread(lambda: self.root.after(0, self.toggle_full)).start()
+        self._mini_state = "idle"
+        self._mini_job = None
         # Standart: küncdə kiçik nişan (ayarlardan "Kiçik pəncərə" söndürüle biler)
         if settings().get("start_mini", True):
             self._show(self._idle_view())
@@ -8040,6 +8042,7 @@ class App:
         self._sess_update()
         self.root.after(15000, self._sess_tick)   # sessiya sətrini yenilə
         self._hover_poll()
+        self._mini_poll()
 
     # ---- görünüşlər: mini / text / full ----
     def _place(self, w, h):
@@ -8128,6 +8131,84 @@ class App:
         self.root.geometry(f"{self.MINI_W}x{self.MINI_H}+{self.MINI_X}+{self.MINI_Y}")
         self._cur_w, self._cur_h = self.MINI_W, self.MINI_H
 
+    # ---- nişan yazıları: hover → "A-SERVICE"; çəkiləndə 3 san şaquli yazı ----
+    def _mini_cancel_job(self):
+        job = getattr(self, "_mini_job", None)
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._mini_job = None
+
+    def _mini_reset(self):
+        """Nişan adi hala (nazik zolaq + ox) qayıdır."""
+        self._mini_cancel_job()
+        self._mini_state = "idle"
+        self.mini.config(width=self.MINI_W, height=self.MINI_H)
+        self._draw_mini()
+        self._place_mini()
+
+    def _mini_end_vertical(self):
+        self._mini_job = None
+        if self.view == "mini" and getattr(self, "_mini_state", "idle") == "vert":
+            self._mini_reset()
+
+    def _mini_hover(self):
+        """Siçan nişanın üstündə: normal (üfüqi) A-SERVICE yazısı. Klik → proqram açılır."""
+        if self.view != "mini" or isinstance(getattr(self, "_drag", None), dict):
+            return
+        self._mini_cancel_job()
+        self._mini_state = "hover"
+        w, h = 116, 28
+        c = self.mini
+        c.delete("all")
+        c.config(width=w, height=h)
+        c.create_rectangle(0, 0, w - 1, h - 1, fill=self.BG, outline=self.ACCENT)
+        c.create_text(w // 2, h // 2, text="A-SERVICE", fill=self.INFO_FG,
+                      font=("Segoe UI", 10, "bold"))
+        left, top, right, bottom = self._monitor_rect_tk()
+        py = self.root.winfo_pointery()
+        y = max(top, min(py - h // 2, bottom - h))      # siçan yazının ortasında qalsın
+        self.root.geometry(f"{w}x{h}+{max(0, right - w)}+{y}")
+
+    def _mini_vertical(self):
+        """Siçan çəkiləndə / yığışanda: şaquli A-SERVICE 3 saniyə, sonra balaca ox."""
+        if self.view != "mini":
+            return
+        self._mini_cancel_job()
+        self._mini_state = "vert"
+        letters = "A-SERVICE"
+        step = 15
+        w, h = 22, len(letters) * step + 8
+        c = self.mini
+        c.delete("all")
+        c.config(width=w, height=h)
+        f = ("Segoe UI", 9, "bold")
+        for i, ch in enumerate(letters):
+            x, y = w // 2, 4 + step // 2 + i * step
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                c.create_text(x + dx, y + dy, text=ch, font=f, fill="#000000")
+            c.create_text(x, y, text=ch, font=f, fill="#ffffff")
+        left, top, right, bottom = self._monitor_rect_tk()
+        y0 = max(top, min(self.MINI_Y + (self.MINI_H - h) // 2, bottom - h))
+        self.root.geometry(f"{w}x{h}+{max(0, right - w)}+{y0}")
+        self._mini_job = self.root.after(3000, self._mini_end_vertical)
+
+    def _mini_poll(self):
+        """Şəffaf nişanda siçan hadisələri etibarsızdır — siçanın yerini özümüz yoxlayırıq."""
+        try:
+            if self.view == "mini" and not isinstance(getattr(self, "_drag", None), dict):
+                st = getattr(self, "_mini_state", "idle")
+                inside = self._mouse_inside()
+                if inside and st != "hover":
+                    self._mini_hover()
+                elif not inside and st == "hover":
+                    self._mini_vertical()
+        except Exception as e:
+            log_error("mini_poll", e)
+        self.root.after(120, self._mini_poll)
+
     # ---- nişanı sürükləmə (şaquli, sağ kənara bağlı) ----
     def _mini_press(self, event):
         self._drag = {"y0": event.y_root, "win_y0": self.MINI_Y, "moved": False}
@@ -8143,6 +8224,8 @@ class App:
         if not d["moved"] and abs(dy) <= self.DRAG_EPS:
             return None                    # hələ klik sayılır
         d["moved"] = True
+        if getattr(self, "_mini_state", "idle") != "idle":
+            self._mini_reset()
         left, top, right, bottom = self._monitor_rect_tk()
         self.MINI_Y = self._clamp_badge_y(d["win_y0"] + dy, (left, top, right, bottom))
         self.MINI_X = max(0, right - self.MINI_W)
@@ -8248,6 +8331,7 @@ class App:
             view = "mini"
         for w in (self.full, self.mini, self.textview):
             w.pack_forget()
+        prev = self.view
         self.view = view
         if view == "full":
             self._cancel_autohide()      # istifadəçi işləyir — açıq qalsın
@@ -8264,7 +8348,9 @@ class App:
         else:
             self._cancel_autohide()
             self.mini.pack(fill="both", expand=True)
-            self._place_mini()
+            self._mini_reset()
+            if prev in ("full", "text"):
+                self._mini_vertical()    # yığışanda 3 san şaquli A-SERVICE
 
     def _slide_down(self, target, steps=8, delay=14):
         """Pəncərə yuxarıdan aşağı doğru süzülərək açılır (hündürlük artır)."""
@@ -8331,7 +8417,7 @@ class App:
             # kiçik firuzəyi nöqtə — nişan sabitlənib (sürüklənmir)
             c.create_oval(cx - 1, 7, cx + 2, 10, fill=self.ACCENT, outline="")
         # Rejim indikatoru: "hover" üçün kiçik "H", "click" üçün "C"
-        mode = settings().get("badge_mode", "click")
+        mode = "click"
         if mode == "hover":
             c.create_text(cx, cy + 22, text="H", font=("Segoe UI", 6, "bold"),
                           fill=self.ACCENT)
@@ -8346,7 +8432,7 @@ class App:
         c.unbind("<Enter>")
         c.unbind("<Leave>")
         c.unbind("<Motion>")
-        mode = settings().get("badge_mode", "click")
+        mode = "click"
         if mode == "hover":
             # Siçan mini canvas üzərində kənarдан keçəndə aç
             c.bind("<Enter>", lambda e: self._open_full())
