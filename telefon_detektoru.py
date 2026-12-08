@@ -236,7 +236,7 @@ _SETTINGS_DEFAULT = {"autoupdate": True, "sound": True, "hotkey": True, "lang": 
                       "at_port": {},        # cavab verən modem portu (keş)
                       "badge_pos": None,    # sağ kənar nişanı: hündürlüyün payı (0..1)
                       "badge_pinned": False,  # nişan sabitlənib? (sürükləmə kilidi)
-                      "badge_mode": "click"}  # "hover" — siçan üstünə gələndə açılsın, "click" — kiçik oxa basmaqla
+                      "badge_mode": "hover"}  # "hover" — siçan üstünə gələndə açılsın, "click" — kiçik oxa basmaqla
 _settings_cache = None
 
 
@@ -8410,6 +8410,7 @@ class App:
 
     def _mini_open_if_inside(self):
         if (self.view == "mini" and getattr(self, "_mini_state", "") == "hover"
+                and settings().get("badge_mode", "click") == "hover"
                 and not isinstance(getattr(self, "_drag", None), dict) and self._mouse_inside()):
             self._open_full()
 
@@ -8658,7 +8659,7 @@ class App:
             # kiçik firuzəyi nöqtə — nişan sabitlənib (sürüklənmir)
             c.create_oval(cx - 1, 7, cx + 2, 10, fill=self.ACCENT, outline="")
         # Rejim indikatoru: "hover" üçün kiçik "H", "click" üçün "C"
-        mode = "click"
+        mode = settings().get("badge_mode", "click")
         if mode == "hover":
             c.create_text(cx, cy + 22, text="H", font=("Segoe UI", 6, "bold"),
                           fill=self.ACCENT)
@@ -8673,12 +8674,9 @@ class App:
         c.unbind("<Enter>")
         c.unbind("<Leave>")
         c.unbind("<Motion>")
-        mode = "click"
+        mode = settings().get("badge_mode", "click")
         if mode == "hover":
-            # Siçan mini canvas üzərində kənarдан keçəndə aç
-            c.bind("<Enter>", lambda e: self._open_full())
-            # Siçan kənardan çıxanda bağla (gecikmə ilə)
-            c.bind("<Leave>", lambda e: self._schedule_autohide())
+            # Siçanın nişana gəlməsi _mini_poll-da izlənir (yazı → avtomatik açılma).
             # Full view açıq ikən siçan full view üzərində olduğu müddətcə açıq qalsın
             self.full.bind("<Enter>", lambda e: self._cancel_autohide())
             self.full.bind("<Leave>", lambda e: self._schedule_autohide(500))
@@ -8821,7 +8819,7 @@ class App:
                              ("badge_mode", "Nişan rejimi", None)):
             if k == "badge_mode":
                 mode = st.get("badge_mode", "click")
-                btns[k].config(text=f"{label}: {'Hover' if mode == 'hover' else 'Click'}",
+                btns[k].config(text=f"Hover (avto-aç): {'AÇIQ' if mode == 'hover' else 'BAĞLI'}",
                                fg=self.ACCENT if mode == "hover" else self.MUT)
             else:
                 btns[k].config(text=f"{label}: " + ("AÇIQ" if on else "BAĞLI"),
