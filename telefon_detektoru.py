@@ -284,21 +284,19 @@ def cleanup_old_logs(days=30):
         pass
 
 
-# ---- Dil (AZ/RU/EN): məlumat sahələrinin adları. Yeni dil bir telefon oxunandan sonra görünür.
-_LABELS_I18N = {
-    "ru": {"Model": "Модель", "Kod": "Код", "Rejim": "Режим", "Qeyd": "Примечание", "Batareya": "Батарея",
-           "Şarj": "Зарядка", "Yaddaş": "Память", "Casus proqram": "Шпионские приложения",
-           "Sensor": "Датчики", "SN tarixi": "Дата по SN", "Aktivleşmə": "Активация",
-           "SIM": "SIM", "Patch": "Патч", "FRP": "FRP"},
-    "en": {"Model": "Model", "Kod": "Code", "Rejim": "Mode", "Qeyd": "Note", "Batareya": "Battery",
-           "Şarj": "Charge", "Yaddaş": "Storage", "Casus proqram": "Spyware check",
-           "Sensor": "Sensors", "SN tarixi": "SN date", "Aktivleşmə": "Activation",
-           "SIM": "SIM", "Patch": "Patch", "FRP": "FRP"},
-}
+# ---- Dil (AZ/RU/EN): bütün interfeys mətnləri i18n_ui.py-dədir; tapılan məlumat (model adı, IMEI...) tərcümə olunmur ----
+from i18n_ui import (LABELS as _LABELS_I18N, L, set_lang, get_lang, LANG_NAMES,
+                     localize_block, localize_line, localize_tree, patch_messagebox)
 
 
 def tr_label(label):
-    return _LABELS_I18N.get(settings().get("lang", "az"), {}).get(label, label)
+    """Bloklar daxildə həmişə AZ etiketlərlə qurulur (axtarışlar buna bağlıdır);
+    tərcümə yalnız ekrana çıxanda edilir (localize_block)."""
+    return label
+
+
+set_lang(settings().get("lang", "az"))
+patch_messagebox(messagebox)
 
 
 def play_sound(connected: bool):
@@ -8277,6 +8275,7 @@ class App:
         self._mini_poll()
         csc_db_sync()
         self.root.after(60000, self._update_tick)
+        self.root.after(300, self._i18n_tick)
 
     # ---- görünüşlər: mini / text / full ----
     def _place(self, w, h):
@@ -8518,13 +8517,13 @@ class App:
         m = tk.Menu(self.root, tearoff=0, bg=self.BTN_BG, fg=self.INFO_FG,
                     activebackground=self.BTN_ACTIVE_BG, activeforeground=self.INFO_FG,
                     bd=0)
-        m.add_command(label=("Sabitliyi götür" if pinned else "Sabit saxla"),
+        m.add_command(label=L("Sabitliyi götür" if pinned else "Sabit saxla"),
                       command=self._toggle_badge_pin)
         m.add_separator()
-        m.add_command(label="Yenilə", command=self.refresh_devices)
-        m.add_command(label="Ayarlar", command=self.open_settings)
+        m.add_command(label=L("Yenilə"), command=self.refresh_devices)
+        m.add_command(label=L("Ayarlar"), command=self.open_settings)
         m.add_separator()
-        m.add_command(label="Bağla", command=self.on_close)
+        m.add_command(label=L("Bağla"), command=self.on_close)
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
@@ -8699,6 +8698,7 @@ class App:
         """Ağ yazını ətrafında 1 px qara kontur ilə çəkir; (en, hündürlük) qaytarır."""
         c = self.textview
         c.delete("all")
+        text = localize_block(text)
         f = self.text_font
         max_w = min(620, self.root.winfo_screenwidth() // 2) - pad * 2
         # Uzun sətirləri kəsmək yerinə sarı (əvvəl 460 px-dən sonrası görünmürdü)
@@ -8793,11 +8793,11 @@ class App:
             w.destroy()
         parts = [p.strip() for p in text.split("|") if p.strip()]
         if len(parts) <= 1:
-            tk.Label(f, text=text, bg=self.BG, fg=self.STATUS_FG,
+            tk.Label(f, text=L(text), bg=self.BG, fg=self.STATUS_FG,
                      anchor="w", font=("Segoe UI", 7)).pack(side="left")
             return
         for p in parts:
-            tk.Label(f, text=p, bg=self.BTN_BG, fg=self.STATUS_FG,
+            tk.Label(f, text=L(p), bg=self.BTN_BG, fg=self.STATUS_FG,
                      font=("Segoe UI", 7), padx=6, pady=1,
                      highlightthickness=1, highlightbackground=self.LINE,
                      highlightcolor=self.LINE).pack(side="left", padx=(0, 5))
@@ -8891,6 +8891,15 @@ class App:
             sw._keep = True      # rəng nümunəsi temaya görə dəyişməsin
             sw.pack(side="left", padx=(6, 0))
         row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(4, 2))
+        tk.Label(row, text="Dil:", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8)).pack(side="left")
+        self._lang_btns = {}
+        for lg in ("az", "ru", "en"):
+            b = self._tile(row, LANG_NAMES[lg], lambda l=lg: self.set_language(l))
+            b.pack(side="left", padx=(6, 0))
+            self._lang_btns[lg] = b
+        self._refresh_lang_btns()
+        row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(8, 10))
         self._tile(row, "Tarixçə", self.toggle_history).pack(
             side="left", expand=True, fill="x", padx=(0, 2))
@@ -8898,6 +8907,45 @@ class App:
             side="left", expand=True, fill="x", padx=(2, 0))
         self._hist_frame = None
         self._refresh_setting_buttons()
+
+    def _refresh_lang_btns(self):
+        cur = get_lang()
+        for lg, b in getattr(self, "_lang_btns", {}).items():
+            try:
+                b.config(fg=self.ACCENT if lg == cur else self.MUT)
+            except Exception:
+                pass
+
+    def set_language(self, lang):
+        """AZ / RU / EN: bütün interfeys dərhal tərcümə olunur (tapılan məlumat dəyişmir)."""
+        settings()["lang"] = lang
+        save_settings()
+        set_lang(lang)
+        localize_tree(self.root)
+        self._refresh_lang_btns()
+        self._refresh_setting_buttons()
+        self._render_status(self.status_var.get())
+        self._render()
+        pt = getattr(self, "_popup_text", None)
+        if pt and getattr(self, "_info_win", None) is not None and self._info_win.winfo_exists():
+            self._info_lbl.config(text=localize_block(pt))
+            self._fit_info_popup()
+        ht = getattr(self, "_hist_text", None)
+        if ht is not None and ht.winfo_exists():
+            self._fill_history()
+        if getattr(self, "win_imei", None) is not None and self.win_imei.winfo_exists():
+            self._imei_refresh()
+        if self.view == "text":
+            self._show("text")
+
+    def _i18n_tick(self):
+        """AZ olmayan dildə yeni açılan pəncərələr və dəyişən mətnlər tərcümə olunur."""
+        try:
+            if get_lang() != "az":
+                localize_tree(self.root)
+        except Exception as e:
+            log_error("i18n_tick", e)
+        self.root.after(400, self._i18n_tick)
 
     def set_theme(self, theme=None, accent=None):
         if theme:
@@ -8999,7 +9047,7 @@ class App:
         for t, body in found[:self.HIST_SHOW]:
             ht.insert("end", f"── {t} ──\n", "hdr")
             for line in body.split("\n"):
-                ht.insert("end", line + "\n", "bad" if _is_bad(line) else "")
+                ht.insert("end", localize_line(line) + "\n", "bad" if _is_bad(line) else "")
             ht.insert("end", "\n")
         ht.configure(state="disabled")
 
@@ -9312,10 +9360,10 @@ class App:
         out = getattr(self, "_imei_out", None)
         if out is None or not out.winfo_exists():
             return
-        head = f"{'IMEI':<16} {'Bəyan':<14} {'Qeydiyyat':<16} Qeyd"
+        head = f"{'IMEI':<16} {L('Bəyan'):<14} {L('Qeydiyyat'):<16} {L('Qeyd')}"
         lines = [head, "-" * 62]
         for im, b, r, n in self._imei_rows:
-            lines.append(f"{im:<16} {str(b):<14} {str(r):<16} {n or ''}")
+            lines.append(f"{im:<16} {L(str(b)):<14} {L(str(r)):<16} {L(n or '')}")
         out.configure(state="normal")
         out.delete("1.0", "end")
         out.insert("1.0", "\n".join(lines))
@@ -9910,7 +9958,7 @@ class App:
                 csc_codes, csc_src = sorted(CSC_NAMES.keys()), "ümumi siyahı"
         tk.Label(win, text=f"{csc_model or 'model bilinmir'} — mənbə: {csc_src}", bg=self.BG,
                  fg=self.MUT, font=("Segoe UI", 8)).pack(anchor="w", padx=10)
-        csc_display = [f"{code} — {CSC_NAMES.get(code, 'telefon dəstəkləyir')}" for code in csc_codes]
+        csc_display = [f"{code} — {CSC_NAMES.get(code, L('telefon dəstəkləyir'))}" for code in csc_codes]
         csc_var = tk.StringVar(value=csc_display[0] if csc_display else "")
         
         combo = ttk.Combobox(win, textvariable=csc_var, values=csc_display,
@@ -10101,7 +10149,7 @@ class App:
         if new:
             self._show_info_popup(text)
         elif alive and text != self._popup_text:
-            self._info_lbl.config(text=text)
+            self._info_lbl.config(text=localize_block(text))
             self._popup_text = text
             self._fit_info_popup()
             self._arm_popup_timer()
@@ -10129,7 +10177,8 @@ class App:
                                       font=("Consolas", 11), justify="left",
                                       anchor="w", padx=12, pady=9, wraplength=460)
             self._info_lbl.pack(fill="both", expand=True, padx=1, pady=1)
-        self._info_lbl.config(text=text)
+            self._info_lbl._i18n_skip = True    # blok mətni: etiketlər localize_block ilə
+        self._info_lbl.config(text=localize_block(text))
         self._popup_text = text
         self._fit_info_popup()
         win.deiconify()
@@ -10297,15 +10346,17 @@ class App:
     def _render(self):
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
-        self.text.insert("end", self._display_text() + "\n")
+        disp = self._display_text()
+        shown = localize_block(disp)          # yalnız etiketlər tərcümə olunur, tapılan dəyərlər yox
+        self.text.insert("end", shown + "\n")
         self.text.tag_remove("bad", "1.0", "end")
         self.text.tag_remove("sens", "1.0", "end")
         self.text.tag_remove("detl", "1.0", "end")
         self.text.tag_configure("gok", foreground="#2ecc71")
         self.text.tag_configure("gno", foreground=self.BAD)
         self.text.tag_configure("gwarn", foreground="#e6a817")
-        for i, line in enumerate(self._display_text().split("\n"), 1):
-            for mm in re.finditer(r"[✔✘⚠]|!(?=\()", line):
+        for i, (line, sline) in enumerate(zip(disp.split("\n"), shown.split("\n")), 1):
+            for mm in re.finditer(r"[✔✘⚠]|!(?=\()", sline):
                 tg = {"✔": "gok", "✘": "gno", "⚠": "gwarn", "!": "gwarn"}[mm.group()]
                 self.text.tag_add(tg, f"{i}.{mm.start()}", f"{i}.{mm.end()}")
             if _is_bad(line):
@@ -10398,11 +10449,11 @@ class App:
 
     # ---- İMEI yoxlama linkini dəyişmək (sual-cavabla) ----
     IMEI_QUIZ = (
-        ("Ouagadougou (Vaqaduqu) hansı ölkənin paytaxtıdır?", ("burkina faso", "burkina-faso", "burkinafaso")),
-        ("Gitega (Giteqa) hansı ölkənin paytaxtıdır?", ("burundi",)),
-        ("Burundinin paytaxtı hansı şəhərdir?", ("gitega", "giteqa", "bujumbura", "bucumbura")),
-        ("Tegucigalpa (Tequsiqalpa) hansı ölkənin paytaxtıdır?", ("honduras",)),
-        ("Mbabane hansı ölkənin paytaxtıdır?", ("esvatini", "eswatini", "svaziland", "swaziland")),
+        ("Ouagadougou (Vaqaduqu) hansı ölkənin paytaxtıdır?", ("burkina faso", "burkina-faso", "burkinafaso", "буркина-фасо", "буркина фасо")),
+        ("Gitega (Giteqa) hansı ölkənin paytaxtıdır?", ("burundi", "бурунди")),
+        ("Burundinin paytaxtı hansı şəhərdir?", ("gitega", "giteqa", "bujumbura", "bucumbura", "гитега", "бужумбура")),
+        ("Tegucigalpa (Tequsiqalpa) hansı ölkənin paytaxtıdır?", ("honduras", "гондурас")),
+        ("Mbabane hansı ölkənin paytaxtıdır?", ("esvatini", "eswatini", "svaziland", "swaziland", "эсватини", "свазиленд")),
     )
 
     @staticmethod
