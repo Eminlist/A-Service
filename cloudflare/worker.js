@@ -1,10 +1,24 @@
-// A-SERVICE shared model -> CSC database. No login: GET returns the DB, POST adds codes.
+// A-SERVICE shared worker.
+//  /            GET  -> model->CSC database, POST -> add codes (no login)
+//  /update/meta GET  -> {stamp, sha256, size, chunks}
+//  /update/chunk/N GET -> binary chunk of the new EXE (written only with wrangler by the owner)
 const MODEL = /^SM-[A-Z0-9]{3,8}$/;
 const CSC = /^[A-Z0-9]{3}$/;
 const CORS = { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" };
 
 export default {
   async fetch(req, env) {
+    const url = new URL(req.url);
+    if (req.method === "GET" && url.pathname === "/update/meta") {
+      return new Response((await env.CSC_DB.get("upd_meta")) || "{}", { headers: CORS });
+    }
+    const m = url.pathname.match(/^\/update\/chunk\/(\d{1,3})$/);
+    if (req.method === "GET" && m) {
+      const buf = await env.CSC_DB.get("upd_chunk_" + m[1], "arrayBuffer");
+      if (!buf) return new Response("", { status: 404 });
+      return new Response(buf, { headers: { "Content-Type": "application/octet-stream" } });
+    }
+    if (url.pathname !== "/") return new Response("{}", { status: 404, headers: CORS });
     if (req.method === "GET") {
       return new Response((await env.CSC_DB.get("db")) || "{}", { headers: CORS });
     }

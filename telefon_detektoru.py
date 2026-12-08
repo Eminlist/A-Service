@@ -2435,6 +2435,70 @@ def csc_db_learn(model: str, codes):
     threading.Thread(target=work, daemon=True).start()
 
 
+# ---- Proqramın səssiz özünü yeniləməsi (yalnız quraşdırılmış EXE) ----
+# Fayl sizin Cloudflare Worker-dən gəlir: /update/meta və /update/chunk/N. SHA-256 yoxlanır.
+UPDATE_URL = CSC_DB_URL + "/update"
+
+
+def _parse_stamp(text):
+    try:
+        return datetime.strptime(str(text).strip(), "%d.%m.%y %H:%M")
+    except Exception:
+        return None
+
+
+def update_download():
+    """Yeni EXE varsa endirib SHA-256 ilə yoxlayır; yolu qaytarır (EXE.new), yoxsa None."""
+    import urllib.request, hashlib
+    hdr = {"User-Agent": "TelefonDetektoru"}
+
+    def get(path, timeout):
+        return urllib.request.urlopen(urllib.request.Request(UPDATE_URL + path, headers=hdr),
+                                      timeout=timeout).read()
+    meta = json.loads(get("/meta", 20).decode("utf-8"))
+    new, cur = _parse_stamp(meta.get("stamp")), _parse_stamp(APP_VERSION)
+    if not new or not cur or new <= cur:
+        return None
+    exe = sys.executable
+    dst, tmp = exe + ".new", exe + ".update.part"
+    want, size = str(meta.get("sha256", "")).lower(), int(meta.get("size", 0))
+    if os.path.isfile(dst):
+        h = hashlib.sha256()
+        with open(dst, "rb") as f:
+            for blk in iter(lambda: f.read(1 << 20), b""):
+                h.update(blk)
+        if h.hexdigest() == want:
+            return dst
+    h = hashlib.sha256()
+    with open(tmp, "wb") as f:
+        for i in range(int(meta.get("chunks", 0))):
+            data = get(f"/chunk/{i}", 90)
+            f.write(data)
+            h.update(data)
+    if h.hexdigest() != want or os.path.getsize(tmp) != size:
+        os.remove(tmp)
+        return None
+    os.replace(tmp, dst)
+    return dst
+
+
+def update_apply_script(new_path: str, exe_path: str) -> str:
+    """Köhnə EXE bağlanana qədər gözləyib yenisi ilə əvəz edən, sonra proqramı açan .bat yazır."""
+    bat = os.path.join(_log_dir, "apply_update.bat")
+    text = (
+        "@echo off\r\n"
+        f'copy /y "{exe_path}" "{exe_path}.old" >nul 2>&1\r\n'
+        "set n=0\r\n:w\r\nping 127.0.0.1 -n 2 >nul\r\n"
+        f'move /y "{new_path}" "{exe_path}" >nul 2>&1\r\n'
+        "if not errorlevel 1 goto d\r\nset /a n+=1\r\nif %n% lss 60 goto w\r\n:d\r\n"
+        f'start "" "{exe_path}"\r\n'
+        '(goto) 2>nul & del "%~f0"\r\n'
+    )
+    with open(bat, "w", encoding="mbcs", newline="") as f:
+        f.write(text)
+    return bat
+
+
 def csc_for_model(model: str):
     """Baza → son hərf qaydası. (siyahı, mənbə) qaytarır; tapılmasa ([], "")."""
     if model:
@@ -6776,6 +6840,12 @@ class IPhoneWatcher(threading.Thread):
 GOV_LOGIN_URL = "https://mygovid.gov.az/auth/with-pin"
 GOV_SERVICE_URL = "https://my.gov.az/services/verification-of-imei-code-of-mobile-devices?serviceLabel=VOICOMD"
 GOV_CUSTOMS_URL = "https://e.customs.gov.az/cabinet/check-imei"
+
+
+def gov_service_url() -> str:
+    """İMEI yoxlama səhifəsi: Ayarlarda dəyişdirilibsə o, yoxsa standart link."""
+    u = str(settings().get("imei_url") or "").strip()
+    return u if u.startswith("https://") else GOV_SERVICE_URL
 _GOV_BAD_RE = re.compile(r"yoxdur|mövcud deyil|tapılmad|bloklan|qadağan|qeydiyyatsız|olunmayıb|kreditdən", re.I)
 
 
@@ -7097,7 +7167,7 @@ class GovImeiChecker:
                     pass
                 self.ws = None
             self._kill_stale()      # yalnız açıq brauzer yoxdursa
-            self._launch(url or GOV_SERVICE_URL, visible)
+            self._launch(url or gov_service_url(), visible)
             try:
                 self.load_state()
             except Exception as e:
@@ -7189,7 +7259,7 @@ class GovImeiChecker:
             if not self.logged_in and not (self._state_data().get("cookies")):
                 return None               # heç vaxt giriş olmayıb — Chrome açmırıq
             self.ensure_browser()
-            self._goto(GOV_SERVICE_URL)
+            self._goto(gov_service_url())
             st = self.detect_state()
             if st == "ok":
                 self.mark_login()
@@ -7219,7 +7289,7 @@ class GovImeiChecker:
                     time.sleep(1)
                 with self._op_lock:
                     self.ensure_browser()
-                    self._goto(GOV_SERVICE_URL)
+                    self._goto(gov_service_url())
                     st = self.detect_state()
                 if st == "ok":
                     self.mark_login()
@@ -7593,7 +7663,7 @@ class GovImeiChecker:
                     pages.append(self._new_page(GOV_CUSTOMS_URL, "bəyan"))
                     jobs.append(("decl", pages[-1]))
                 if want_reg:
-                    pages.append(self._new_page(GOV_SERVICE_URL, "qeydiyyat"))
+                    pages.append(self._new_page(gov_service_url(), "qeydiyyat"))
                     jobs.append(("reg", pages[-1]))
             except Exception as e:
                 log_error("gov_new_page", e)
@@ -7704,7 +7774,7 @@ class GovImeiChecker:
         (lazım olsa ikinci dəfə) basılır, sonra hər IMEI yazılıb yoxlanılır.
         Cavab modalı bir kliklə bağlanır — səhifə YENİDƏN AÇILMIR."""
         if goto:
-            self._goto(GOV_SERVICE_URL)
+            self._goto(gov_service_url())
         end = time.time() + 15    # 25s -> 15s
         pressed = 0
         signed = False
@@ -7798,7 +7868,7 @@ class GovImeiChecker:
         self._launch(url, True)
         self._cmd("Network.enable")
         self._load_cookies()
-        if url == GOV_SERVICE_URL:
+        if url == gov_service_url():
             res = {"items": {imei: {"decl": None, "reg": None, "note": None, "date": None}},
                    "note": None, "stopped": False, "need_login": False}
             self._reg_loop([imei], res, on_status, lambda: False, goto=False)
@@ -8206,6 +8276,7 @@ class App:
         self._hover_poll()
         self._mini_poll()
         csc_db_sync()
+        self.root.after(60000, self._update_tick)
 
     # ---- görünüşlər: mini / text / full ----
     def _place(self, w, h):
@@ -8794,6 +8865,8 @@ class App:
         self._an_btn = self._tile(row, "Sessiya analizi", self.toggle_session_analysis,
                                   font=("Segoe UI", 8))
         self._an_btn.pack(side="left")
+        self._tile(row, "İMEI linki", self.change_imei_url_dialog,
+                   font=("Segoe UI", 8)).pack(side="left", padx=(6, 0))
         self._an_lbl = tk.Label(row, text=getattr(self, "_an_text", ""), bg=self.BG, fg=self.MUT,
                                 font=("Segoe UI", 8), wraplength=190, justify="left")
         self._an_lbl.pack(side="left", padx=(6, 0))
@@ -10285,6 +10358,110 @@ class App:
             if text != self.status_var.get():   # eyni mətni təkrar çəkmə
                 self.status_var.set(text)
         self.root.after(0, apply)
+
+    # ---- səssiz proqram yeniləməsi ----
+    def _update_idle(self):
+        return (not self._busy and not getattr(self._gov, "busy", False)
+                and not getattr(self._gov, "analyzing", False) and self.view == "mini")
+
+    def _update_tick(self):
+        """Hər dəqiqə: yeni versiya yoxlanır (3 saatdan bir), hazırdırsa və proqram boşdursa əvəz edilir."""
+        try:
+            if getattr(sys, "frozen", False):
+                ready = getattr(self, "_upd_ready", None)
+                if ready:
+                    if os.path.isfile(ready) and self._update_idle():
+                        bat = update_apply_script(ready, sys.executable)
+                        subprocess.Popen(["cmd", "/c", bat], close_fds=True, creationflags=0x08000000 | 0x00000200)
+                        log_at("UPDATE", "yeni versiya quraşdırılır, proqram yenidən açılacaq")
+                        self.on_close()
+                        return
+                elif not getattr(self, "_upd_running", False) and time.time() - getattr(self, "_upd_last", 0) > 3 * 3600:
+                    self._upd_last = time.time()
+                    self._upd_running = True
+
+                    def work():
+                        try:
+                            self._upd_ready = update_download()
+                        except Exception as e:
+                            log_error("update_download", e)
+                        self._upd_running = False
+                    threading.Thread(target=work, daemon=True).start()
+        except Exception as e:
+            log_error("update_tick", e)
+        self.root.after(60000, self._update_tick)
+
+    # ---- İMEI yoxlama linkini dəyişmək (sual-cavabla) ----
+    IMEI_QUIZ = (
+        ("Ouagadougou (Vaqaduqu) hansı ölkənin paytaxtıdır?", ("burkina faso", "burkina-faso", "burkinafaso")),
+        ("Gitega (Giteqa) hansı ölkənin paytaxtıdır?", ("burundi",)),
+        ("Burundinin paytaxtı hansı şəhərdir?", ("gitega", "giteqa", "bujumbura", "bucumbura")),
+        ("Tegucigalpa (Tequsiqalpa) hansı ölkənin paytaxtıdır?", ("honduras",)),
+        ("Mbabane hansı ölkənin paytaxtıdır?", ("esvatini", "eswatini", "svaziland", "swaziland")),
+    )
+
+    @staticmethod
+    def _norm_answer(t):
+        import unicodedata
+        t = (t or "").strip().lower().replace("ə", "e").replace("ı", "i")
+        t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+        return t
+
+    def change_imei_url_dialog(self):
+        """Ayarlar: İMEI yoxlama linki. Əvvəl sual verilir; düz cavabdan sonra link dəyişir."""
+        import random
+        win = tk.Toplevel(self.root)
+        win.title("İMEI yoxlama linki")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.configure(bg=self.BG)
+        win.geometry(f"+{max(0, self.root.winfo_x() - 380)}+{self.root.winfo_y() + 60}")
+        q, answers = random.choice(self.IMEI_QUIZ)
+        ok = {self._norm_answer(a) for a in answers}
+        box = tk.Frame(win, bg=self.BG)
+        box.pack(fill="both", padx=12, pady=10)
+        tk.Label(box, text="Dəyişmək üçün suala cavab verin:", bg=self.BG, fg=self.ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        tk.Label(box, text=q, bg=self.BG, fg=self.INFO_FG, font=("Segoe UI", 10),
+                 wraplength=420, justify="left").pack(anchor="w", pady=(4, 4))
+        ent = tk.Entry(box, font=("Segoe UI", 10), width=48)
+        ent.pack(anchor="w")
+        ent.focus_set()
+        msg = tk.Label(box, text="", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8),
+                       wraplength=420, justify="left")
+        msg.pack(anchor="w", pady=(4, 4))
+        btns = tk.Frame(box, bg=self.BG)
+        btns.pack(anchor="w")
+        state = {"step": 1}
+
+        def go(_e=None):
+            if state["step"] == 1:
+                if self._norm_answer(ent.get()) in ok:
+                    state["step"] = 2
+                    ent.delete(0, "end")
+                    ent.insert(0, gov_service_url())
+                    msg.config(text="Link yalnız https:// ilə başlamalıdır.", fg=self.MUT)
+                    go_btn.config(text="Saxla")
+                    reset_btn.pack(side="left", padx=(6, 0))
+                else:
+                    msg.config(text="Cavab düz deyil.", fg="#ff6b6b")
+                return
+            u = ent.get().strip()
+            if not u.startswith("https://") or len(u) < 12 or " " in u:
+                msg.config(text="Link yalnız https:// ilə başlamalıdır.", fg="#ff6b6b")
+                return
+            settings()["imei_url"] = u
+            save_settings()
+            win.destroy()
+
+        def reset():
+            settings().pop("imei_url", None)
+            save_settings()
+            win.destroy()
+        go_btn = self._tile(btns, "Yoxla", go)
+        go_btn.pack(side="left")
+        reset_btn = self._tile(btns, "Standarta qaytar", reset)
+        ent.bind("<Return>", go)
 
     def on_close(self):
         for k, v in list(self._active.items()):
