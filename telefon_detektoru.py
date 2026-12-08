@@ -9039,6 +9039,20 @@ class App:
         try:
             out = self._gov.check_batch(todo, status, should_stop=stop.is_set,
                                         want_decl=want_decl, want_reg=want_reg)
+            if out.get("need_login") and want_reg and not stop.is_set():
+                # Giriş lazımdır: görünən Chrome açılır (mygovid), giriş ediləndən sonra
+                # qeydiyyat həmin pəncərədə yoxlanır
+                status("my.gov.az girişi — açılan Chrome-da giriş edin (2 dəq)")
+                lo = self._gov.login_and_check(todo, status)
+                if lo is None:
+                    out["note"] = "my.gov.az girişi edilmədi (pəncərə bağlandı və ya vaxt bitdi)"
+                else:
+                    for im in todo:
+                        reg_item = lo.get("regs", {}).get(im)
+                        if reg_item:
+                            out["items"][im]["reg"] = reg_item
+                    out["need_login"] = bool(lo.get("need_login"))
+                    out["note"] = lo.get("note")
             for im in todo:
                 it = (out.get("items") or {}).get(im) or {}
                 reg = it.get("reg") or {}
