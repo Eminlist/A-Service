@@ -8405,6 +8405,13 @@ class App:
         py = self.root.winfo_pointery()
         y = max(top, min(py - h // 2, bottom - h))      # siçan yazının ortasında qalsın
         self.root.geometry(f"{w}x{h}+{max(0, right - w)}+{y}")
+        # yazı görünəndən az sonra siçan hələ üstündədirsə proqram özü açılır
+        self.root.after(450, self._mini_open_if_inside)
+
+    def _mini_open_if_inside(self):
+        if (self.view == "mini" and getattr(self, "_mini_state", "") == "hover"
+                and not isinstance(getattr(self, "_drag", None), dict) and self._mouse_inside()):
+            self._open_full()
 
     def _mini_vertical(self):
         """Siçan çəkiləndə / yığışanda: şaquli A-SERVICE 3 saniyə, sonra balaca ox."""
