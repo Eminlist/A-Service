@@ -217,7 +217,13 @@ try:
     os.makedirs(_log_dir, exist_ok=True)
 except Exception:
     _log_dir = _base_dir
-LOG_PATH = os.path.join(_log_dir, "telefon_detektoru_log.txt")
+# Bütün proqram logları BİR qovluqda: ...\A-SERVICE\logs
+LOG_DIR = os.path.join(_log_dir, "logs")
+try:
+    os.makedirs(LOG_DIR, exist_ok=True)
+except Exception:
+    LOG_DIR = _log_dir
+LOG_PATH = os.path.join(LOG_DIR, "telefon_detektoru_log.txt")
 
 # ---- İstifadəçi ayarları (settings.json). EXE yanında "portable.flag" faylı varsa
 # portativ rejim: ayarlar EXE yanında saxlanır, kompüterdə iz qalmır.
@@ -267,11 +273,13 @@ def cleanup_old_logs(days=30):
     """30 gündən köhnə log fayllarını silir (aktiv log tez-tez yazıldığı üçün qalır)."""
     try:
         cutoff = time.time() - days * 86400
-        for name in os.listdir(_log_dir):
-            fp = os.path.join(_log_dir, name)
-            if name.startswith("telefon_detektoru") and name.endswith((".txt", ".old", ".log")) \
-                    and os.path.getmtime(fp) < cutoff:
-                os.remove(fp)
+        for folder in {_log_dir, LOG_DIR}:
+            for name in os.listdir(folder):
+                fp = os.path.join(folder, name)
+                if name.startswith(("telefon_detektoru", "gov_debug")) \
+                        and name.endswith((".txt", ".old", ".log")) \
+                        and os.path.getmtime(fp) < cutoff:
+                    os.remove(fp)
     except Exception:
         pass
 
@@ -1571,6 +1579,15 @@ SOC_NAMES = {
     "SM8150": "Snapdragon 855", "SM8250": "Snapdragon 865", "SM8350": "Snapdragon 888",
     "SM8450": "Snapdragon 8 Gen 1", "SM8475": "Snapdragon 8+ Gen 1", "SM8550": "Snapdragon 8 Gen 2",
     "SM8650": "Snapdragon 8 Gen 3", "SM8750": "Snapdragon 8 Elite",
+    # MediaTek (yalnız birmənalı kodlar)
+    "MT6833": "Dimensity 700", "MT6853": "Dimensity 720", "MT6873": "Dimensity 800",
+    "MT6877": "Dimensity 900", "MT6891": "Dimensity 1100", "MT6893": "Dimensity 1200",
+    "MT6895": "Dimensity 8100", "MT6983": "Dimensity 9000", "MT6985": "Dimensity 9200",
+    "MT6989": "Dimensity 9300",
+    # Samsung Exynos
+    "S5E9810": "Exynos 9810", "S5E9820": "Exynos 9820", "S5E9830": "Exynos 990",
+    "S5E9840": "Exynos 2100", "S5E9925": "Exynos 2200", "S5E9945": "Exynos 2400",
+    "S5E8825": "Exynos 1280",
 }
 
 
@@ -1580,7 +1597,44 @@ def soc_name(text: str):
     if not m:
         return None
     code = m.group(1)
-    return f"{SOC_NAMES[code]} ({code})" if code in SOC_NAMES else code
+    return f"{SOC_NAMES[code]} ( {code} )" if code in SOC_NAMES else code
+
+
+def chip_from_props(props):
+    """Android property-lərindən çip: 'Exynos 2200 ( s5e9925 )'. Dəqiq çip kodu
+    HƏMİŞƏ mötərzidə yazılır; ad bilinmirsə ailə adı ('MediaTek', 'Snapdragon'...)
+    ilə göstərilir. Çip tapılmasa None."""
+    p = props or {}
+    generic = {"", "unknown", "qcom", "mt", "default", "generic", "exynos", "universal"}
+    code = ""
+    for k in ("ro.soc.model", "ro.vendor.qti.soc_model", "ro.board.platform",
+              "ro.hardware.chipname", "ro.hardware", "ro.product.board", "ro.boot.hardware"):
+        v = (p.get(k) or "").strip()
+        if v and v.lower() not in generic and not v.lower().startswith("unknown"):
+            code = v
+            break
+    if not code:
+        return None
+    up, low = code.upper(), code.lower()
+    name = SOC_NAMES.get(up)
+    if not name:
+        m = re.fullmatch(r"exynos(\d{3,4})", low)
+        if m:
+            name = f"Exynos {m.group(1)}"
+        elif low.startswith(("s5e", "exynos", "universal")):
+            name = "Exynos"
+        elif up.startswith(("SM", "SDM", "MSM")) or (p.get("ro.hardware") or "").lower() == "qcom":
+            name = "Snapdragon"
+        elif low.startswith("mt"):
+            name = "MediaTek"
+        elif low.startswith(("kirin", "hi")):
+            name = "Kirin"
+        elif low.startswith(("ums", "sc", "t6", "t7")):
+            name = "Unisoc"
+        else:
+            name = "SoC"
+    shown = up if up.startswith(("SM", "SDM", "MSM", "MT")) else low
+    return f"{name} ( {shown} )"
 
 
 def _usb_children(instance_id: str) -> list:
@@ -5098,12 +5152,6 @@ def oneui_display(raw):
     return f"{major}.{minor}" + (f".{patch}" if patch else "")
 
 
-# Samsung SoC kodu -> bazar adı (yalnız dəqiq bilinənlər)
-_SAMSUNG_SOC_NAMES = {"s5e9925": "Exynos 2200", "s5e9945": "Exynos 2400",
-                      "s5e9840": "Exynos 2100", "s5e9830": "Exynos 990",
-                      "s5e8825": "Exynos 1280"}
-
-
 def adb_samsung_props():
     """USB debugging açıq Samsung varsa, Android versiyasını və təhlükəsizlik
     yeniləməsi tarixini ADB-dən oxuyur. Nəticə qısa müddət (TTL) keşlənir —
@@ -5148,13 +5196,7 @@ def adb_samsung_props():
                                 or pmap.get("ro.build.version.oneui_ext"))
                             # Yeni Samsung-larda çip adı ro.product.board-dadır
                             # (ro.hardware generic ola bilər) — kiçik hərfle, olduğu kimi.
-                            result["cpu"] = (
-                                pmap.get("ro.soc.model") or pmap.get("ro.product.board")
-                                or pmap.get("ro.board.platform") or pmap.get("ro.hardware")
-                                or pmap.get("ro.boot.hardware")
-                                or "").strip().lower() or None
-                            if result["cpu"] in _SAMSUNG_SOC_NAMES:
-                                result["cpu"] += f" ({_SAMSUNG_SOC_NAMES[result['cpu']]})"
+                            result["cpu"] = chip_from_props(pmap)
                             sn_adb = (pmap.get("ro.serialno") or "").strip()
                             result["serial"] = (sn_adb if sn_adb
                                                 and sn_adb.lower() != "unknown" else None)
@@ -6302,6 +6344,7 @@ class ADBWatcher(threading.Thread):
             "android": props.get("ro.build.version.release"),
             "patch": props.get("ro.build.version.security_patch"),
             "mode": "ADB" if state == "device" else state.capitalize(),
+            "cpu": chip_from_props(props),
         }
         if group.startswith("Huawei"):
             # Huawei/Honor build: "ANE-LX1 9.1.0.252(C432E5R1P7)"
@@ -7195,7 +7238,7 @@ class GovImeiChecker:
             info = self._js("[].map.call(document.querySelectorAll('input,button,select,textarea'),function(e){"
                             "return e.tagName+':'+e.type+':'+e.name+':'+(e.innerText||e.value||'').slice(0,30)"
                             "+':'+(e.offsetParent!==null)}).join('\\n')")
-            with open(os.path.join(_db_dir(), "gov_debug.txt"), "w", encoding="utf-8") as f:
+            with open(os.path.join(LOG_DIR, "gov_debug.txt"), "w", encoding="utf-8") as f:
                 f.write(f"URL: {self._js('location.href')}\n\nELEMENTLƏR:\n{info}\n\nMƏTN:\n"
                         f"{(self._js(self._TEXT_JS) or '')[:3000]}\n")
         except Exception:
