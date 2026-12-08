@@ -695,14 +695,14 @@ PHONE_FIELDS = [
 # Model · Codename · Android versiya · OneUI/MIUI · IMEI(lər) · Bit · CSC ·
 # Bootloader (+ Bəyan / Qeydiyyat — IMEI yoxlamasının nəticəsi).
 BASIC_LABELS = ["Model", "Codename", "Android version", "OneUI version", "MIUI",
-                "HyperOS", "OS", "iOS", "IMEI", "IMEI 1", "IMEI 2", "Bit", "CSC",
+                "HyperOS", "OS", "iOS", "IMEI", "IMEI 1", "IMEI 2", "Bit", "CPU", "CSC",
                 "Bootloader", "FRP", "Bəyan", "Qeydiyyat"]
 # Qalan hər şey "Ətraflı ▾" altındadır. Boş dəyər üçün sətir HEÇ VAXT yazılmır
 # (əvvəl "Lock status : —" kimi sətirlər 20-30 s görünüb sonra dolurdu).
 # "Ətraflı ▾" açılanda görünənlər — sabit sıra.
 DETAIL_LABELS = ["SN", "Serial number", "AP version", "BL version",
                  "CP version", "CSC version", "Batareya", "Patch",
-                 "Security patch level", "CPU", "RAM", "Yaddaş", "SIM",
+                 "Security patch level", "RAM", "Yaddaş", "SIM",
                  "Wi-Fi MAC", "BT MAC", "USB sürəti", "Touch Panel", "Wi-Fi/BT",
                  "Verified boot", "Sensor", "Casus proqram", "Root"]
 DETAIL_TOGGLE = "Ətraflı"
@@ -5098,6 +5098,12 @@ def oneui_display(raw):
     return f"{major}.{minor}" + (f".{patch}" if patch else "")
 
 
+# Samsung SoC kodu -> bazar adı (yalnız dəqiq bilinənlər)
+_SAMSUNG_SOC_NAMES = {"s5e9925": "Exynos 2200", "s5e9945": "Exynos 2400",
+                      "s5e9840": "Exynos 2100", "s5e9830": "Exynos 990",
+                      "s5e8825": "Exynos 1280"}
+
+
 def adb_samsung_props():
     """USB debugging açıq Samsung varsa, Android versiyasını və təhlükəsizlik
     yeniləməsi tarixini ADB-dən oxuyur. Nəticə qısa müddət (TTL) keşlənir —
@@ -5143,9 +5149,12 @@ def adb_samsung_props():
                             # Yeni Samsung-larda çip adı ro.product.board-dadır
                             # (ro.hardware generic ola bilər) — kiçik hərfle, olduğu kimi.
                             result["cpu"] = (
-                                pmap.get("ro.board.platform") or pmap.get("ro.hardware")
-                                or pmap.get("ro.product.board") or pmap.get("ro.boot.hardware")
+                                pmap.get("ro.soc.model") or pmap.get("ro.product.board")
+                                or pmap.get("ro.board.platform") or pmap.get("ro.hardware")
+                                or pmap.get("ro.boot.hardware")
                                 or "").strip().lower() or None
+                            if result["cpu"] in _SAMSUNG_SOC_NAMES:
+                                result["cpu"] += f" ({_SAMSUNG_SOC_NAMES[result['cpu']]})"
                             sn_adb = (pmap.get("ro.serialno") or "").strip()
                             result["serial"] = (sn_adb if sn_adb
                                                 and sn_adb.lower() != "unknown" else None)
