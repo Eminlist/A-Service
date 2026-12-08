@@ -7181,8 +7181,8 @@ class GovImeiChecker:
     def keepalive_tick(self):
         """Sessiyanı eyni brauzer kontekstində «toxundurur» (xidmət səhifəsini
         yeniləyir) və çıxış olub-olmadığını yoxlayır."""
-        if self.busy:
-            return None                   # IMEI gönderilir/cavab gözlənilir — pauza
+        if self.busy or getattr(self, "analyzing", False):
+            return None                   # IMEI gönderilir / analiz gedir — pauza
         with self._op_lock:
             if self.busy:
                 return None
@@ -7198,6 +7198,56 @@ class GovImeiChecker:
                 self.mark_logout("səhifə girişə yönləndirdi")
                 self.clear_state()
             return st
+
+    SESSION_GAPS = (60, 120, 300, 600, 900, 1200, 1800)   # boş qalma sınaqları (san)
+
+    def analyze_session(self, status_cb, stop):
+        """Sessiyanın boş qalmaya nə qədər dözdüyünü ölçür: artan fasilələrlə gözləyir,
+        hər fasilədən sonra girişin qalıb-qalmadığına baxır. Nəticə (timeout_s, mətn)."""
+        self.analyzing = True
+        survived, result = 0, None
+        try:
+            if not self.logged_in:
+                return None, "Əvvəl my.gov.az-a giriş edin"
+            for gap in self.SESSION_GAPS:
+                t0 = time.time()
+                while time.time() - t0 < gap:
+                    if stop.is_set():
+                        return None, "Analiz dayandırıldı"
+                    left = int(gap - (time.time() - t0))
+                    status_cb(f"Analiz: {gap // 60 if gap >= 60 else gap} dəq boş qalma, {left} san qalıb")
+                    time.sleep(1)
+                with self._op_lock:
+                    self.ensure_browser()
+                    self._goto(GOV_SERVICE_URL)
+                    st = self.detect_state()
+                if st == "ok":
+                    self.mark_login()
+                    survived = gap
+                    continue
+                if st == "logged_out":
+                    self.logged_in = False
+                    self.logout_at = time.time()
+                    self.timeout_s = max(30, survived) if survived else 30
+                    self._save_meta()
+                    self.clear_state()
+                    lo = f"{survived // 60} dəq" if survived >= 60 else "<1 dəq"
+                    result = (self.timeout_s,
+                              f"Sessiya {lo} – {gap // 60} dəq boş qalanda bağlanır. "
+                              f"Toxunma aralığı avtomatik {int(max(15, min(60, self.timeout_s / 3)))} san")
+                    break
+                return None, "Vəziyyət aydın deyil — sonra yenidən yoxlayın"
+            if result is None:
+                self.timeout_s = survived
+                self._save_meta()
+                result = (survived, f"Sessiya {survived // 60} dəq boş qalmağa dözdü. "
+                                    f"Mütləq vaxt limiti bu üsulla görünmür")
+            return result
+        except Exception as e:
+            log_error("analyze_session", e)
+            return None, f"Analiz xətası: {e}"
+        finally:
+            self.analyzing = False
 
     def save_state(self):
         """storage_state (cookie + localStorage) → mygov_state.json.
@@ -8740,6 +8790,14 @@ class App:
         self._ka_btn = self._tile(row, "", self.cycle_keepalive_s, font=("Segoe UI", 8))
         self._ka_btn.pack(side="left", padx=(6, 0))
         row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=10, pady=(4, 0))
+        self._an_btn = self._tile(row, "Sessiya analizi", self.toggle_session_analysis,
+                                  font=("Segoe UI", 8))
+        self._an_btn.pack(side="left")
+        self._an_lbl = tk.Label(row, text=getattr(self, "_an_text", ""), bg=self.BG, fg=self.MUT,
+                                font=("Segoe UI", 8), wraplength=190, justify="left")
+        self._an_lbl.pack(side="left", padx=(6, 0))
+        row = tk.Frame(win, bg=self.BG)
         row.pack(fill="x", padx=10, pady=(8, 2))
         tk.Label(row, text="Tema:", bg=self.BG, fg=self.MUT, font=("Segoe UI", 8)).pack(side="left")
         for mode, txt in (("dark", "Tünd"), ("light", "Açıq")):
@@ -9390,6 +9448,37 @@ class App:
         save_settings()
         self._refresh_setting_buttons()
         self._sess_update()
+        if settings()["keepalive"] and not self._gov.timeout_s and self._gov.logged_in:
+            self.toggle_session_analysis()          # açanda sessiya müddəti avtomatik ölçülür
+
+    def _an_set(self, text):
+        self._an_text = text
+        try:
+            if self._an_lbl.winfo_exists():
+                self._an_lbl.config(text=text)
+        except Exception:
+            pass
+
+    def toggle_session_analysis(self):
+        """my.gov.az sessiyasının neçə dəqiqəyə bağlandığını ölçür (fonda); təkrar basanda dayandırır."""
+        stop = getattr(self, "_an_stop", None)
+        th = getattr(self, "_an_thread", None)
+        if th is not None and th.is_alive():
+            stop.set()
+            return
+        if not self._gov.logged_in:
+            self._an_set("Əvvəl my.gov.az-a giriş edin")
+            return
+        self._an_stop = stop = threading.Event()
+
+        def work():
+            res = self._gov.analyze_session(
+                lambda t: self.root.after(0, self._an_set, t), stop)
+            self.root.after(0, self._an_set, res[1])
+            self.root.after(0, self._sess_update)
+        self._an_thread = threading.Thread(target=work, daemon=True)
+        self._an_thread.start()
+        self._an_set("Analiz başladı (bir neçə dəqiqədən ~1 saata qədər çəkə bilər)")
 
     def toggle_badge_mode(self):
         """Nişan rejimini dəyiş: 'hover' (siçan üzərində açılsın) ↔ 'click' (oxa basmaqla)."""
