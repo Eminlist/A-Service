@@ -1,6 +1,9 @@
-"""Publish out/dist/TelefonDetektoru.exe as the silent update (Cloudflare KV, owner only).
+"""Publish out/dist/TelefonDetektoru.exe as the silent update.
 Usage (from repo root, after building):  python cloudflare/publish_update.py
-Chunks are written first, meta last, so apps never see a half-published update."""
+Default: upload the EXE + update-meta.json to the GitHub Release "app-update"; the Cloudflare
+Worker (GH_TOKEN secret set) serves it to every PC, nothing is uploaded to Cloudflare.
+Old way (Cloudflare KV, no GH_TOKEN needed):  python cloudflare/publish_update.py --kv
+EXE goes first, meta last, so apps never see a half-published update."""
 import hashlib, json, os, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -8,6 +11,18 @@ EXE = os.path.join(ROOT, "out", "dist", "TelefonDetektoru.exe")
 STAMP = open(os.path.join(ROOT, "build_stamp.txt"), encoding="utf-8").read().strip()
 CHUNK = 20 * 1024 * 1024
 data = open(EXE, "rb").read()
+if "--kv" not in sys.argv:
+    meta = {"stamp": STAMP, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    meta_path = os.path.join(ROOT, "out", "update-meta.json")
+    open(meta_path, "w", encoding="utf-8").write(json.dumps(meta))
+    gh = ["gh", "release"]
+    if subprocess.run(gh + ["view", "app-update"], capture_output=True).returncode:
+        subprocess.run(gh + ["create", "app-update", "--title", "App update (auto)", "--notes",
+                             "Silent self-update files. Do not delete."], check=True)
+    for path in (EXE, meta_path):          # EXE first, meta last
+        subprocess.run(gh + ["upload", "app-update", path, "--clobber"], check=True)
+    print("published", meta)
+    sys.exit(0)
 parts = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)]
 tmp = os.path.join(os.environ.get("TEMP", "."), "a_service_chunk.bin")
 
