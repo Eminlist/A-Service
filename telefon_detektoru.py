@@ -4902,7 +4902,13 @@ def samsung_write_csc(new_csc: str, on_status=None) -> str:
         log_at(port, f"CSC: AT+CFUN=1,1 -> {reboot or '[CAVAB YOXDUR]'}")
         reboot_refused = "ERROR" in reboot.upper() and "OK" not in reboot.upper()
         if reboot_refused:
-            note("Reboot rədd edildi (PACM) — telefonu əllə yenidən başladın")
+            # Modem reboot-u rədd etdi (PACM) — SamFw kimi ADB ilə yenidən başlat
+            if adb_reboot():
+                log_at(port, "CSC: modem reboot rədd etdi → adb reboot göndərildi")
+                reboot_refused = False
+                note("Telefon yenidən başlayır (ADB)…")
+            else:
+                note("Reboot rədd edildi (PACM) — telefonu əllə yenidən başladın")
         else:
             note("Telefon yenidən başlayır…")
     except Exception as e:
