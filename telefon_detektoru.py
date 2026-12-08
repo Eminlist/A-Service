@@ -1592,7 +1592,7 @@ SOC_NAMES = {
 
 
 def soc_name(text: str):
-    """'SM6375-QRD' → 'Snapdragon 695 (SM6375)'; çip kodu yoxdursa None."""
+    """'SM6375-QRD' → 'Snapdragon 695 ( SM6375 )'; çip kodu yoxdursa None."""
     m = re.search(r"\b(SM\d{4}|SDM\d{3}|MSM\d{4}|MT\d{4})", (text or "").upper())
     if not m:
         return None
@@ -2312,6 +2312,28 @@ def fastboot_reboot() -> int:
     except Exception as e:
         log_error("fastboot_reboot", e)
     return n
+
+
+def adb_supported_csc():
+    """SamFw kimi: telefonun dəstəklədiyi CSC siyahısı ADB-dən oxunur
+    (/optics/configs/carriers və .../single qovluqları). Tapılmasa boş siyahı."""
+    if not ADB_EXE:
+        return []
+    no_window = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    found = set()
+    with _ADB_LOCK:
+        try:
+            cmd = ("for d in /optics/configs/carriers /optics/configs/carriers/single "
+                   "/prism/etc/carriers /prism/etc/carriers/single; do ls $d 2>/dev/null; done")
+            out = subprocess.run([ADB_EXE, "shell", cmd], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=8,
+                                 creationflags=no_window).stdout
+            for name in out.split():
+                if re.fullmatch(r"[A-Z0-9]{3}", name):
+                    found.add(name)
+        except Exception as e:
+            log_error("adb_supported_csc", e)
+    return sorted(found)
 
 
 def adb_reboot() -> int:
@@ -4802,7 +4824,10 @@ def samsung_write_csc(new_csc: str, on_status=None) -> str:
                 answer, last_err = "", e
             log_at(cand, "CSC port yoxlaması AT/ATI -> "
                          + (answer.strip()[:120] or "[CAVAB YOXDUR]"))
-            if "OK" in answer.upper():
+            # SamFw kimi: bəzi firmware-lərdə (S22/Android 16) port ilk sorğuya yalnız
+            # əks-səda verir, amma sonrakı AT+ komandalarına cavab verir — cavabsız
+            # (tam boş) port rədd edilir, əks-səda verən qəbul olunur.
+            if "OK" in answer.upper() or answer.strip():
                 ser, port = s, cand
                 break
             rejected[cand] = " ".join(answer.split())[:60]
@@ -9453,8 +9478,8 @@ class App:
                  wraplength=220, justify="left").pack(anchor="w", padx=10)
         
         # Bilinen CSC kodları dropdown-u + əl ilə yazmaq imkanı
-        csc_codes = sorted(CSC_NAMES.keys())
-        csc_display = [f"{code} — {CSC_NAMES[code]}" for code in csc_codes]
+        csc_codes = adb_supported_csc() or sorted(CSC_NAMES.keys())
+        csc_display = [f"{code} — {CSC_NAMES.get(code, 'telefon dəstəkləyir')}" for code in csc_codes]
         csc_var = tk.StringVar(value=csc_display[0] if csc_display else "")
         
         combo = ttk.Combobox(win, textvariable=csc_var, values=csc_display,
