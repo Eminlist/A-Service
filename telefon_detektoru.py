@@ -4901,10 +4901,10 @@ def samsung_write_csc(new_csc: str, on_status=None) -> str:
                               first_byte=3.0) or "").strip()
         log_at(port, f"CSC: AT+CFUN=1,1 -> {reboot or '[CAVAB YOXDUR]'}")
         reboot_refused = "ERROR" in reboot.upper() and "OK" not in reboot.upper()
-        # S22/Android 16: AT+CFUN=1,1 "ERROR" qaytarsa da telefon yenidən başlayır
-        # (SamFw eyni nəticəni "OK" göstərir) — ona görə rədd yalnız modem
-        # həqiqətən yerində qalarsa elan olunur (aşağıdakı gözləmədən sonra).
-        note("Telefon yenidən başlayır…")
+        if reboot_refused:
+            note("Reboot rədd edildi (PACM) — telefonu əllə yenidən başladın")
+        else:
+            note("Telefon yenidən başlayır…")
     except Exception as e:
         if _access_denied(e):
             _port_mark_busy(port, e)
@@ -4919,20 +4919,13 @@ def samsung_write_csc(new_csc: str, on_status=None) -> str:
 
     # Modem qayıdana qədər gözlə, sonra CSC-ni YENİDƏN oxu (nəticə təsdiqi).
     confirmed = None
-    end = time.time() + 75
-    dropped = False                 # modem getdi → telefon həqiqətən reboot oldu
+    end = time.time() + (10 if reboot_refused else 75)
     while time.time() < end:
         time.sleep(2.0)
         r = samsung_at_full(port)
-        if not r.get("csc"):
-            dropped = True
-        elif dropped or not reboot_refused:
+        if r.get("csc"):
             confirmed = r
             break
-        elif time.time() > end - 45:
-            break                   # ERROR cavabı + modem getmədi → reboot olmayıb
-    if dropped:
-        reboot_refused = False
     got = (confirmed or {}).get("csc")
     log_at("CSC", f"nəticə: {old_csc or '?'} -> {got or '?'} (gözlənilən {new_csc}); "
                   f"uğursuz əmrlər: {[c for c, _ in fails] or 'yoxdur'}")
