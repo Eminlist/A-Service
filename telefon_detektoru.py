@@ -2363,6 +2363,13 @@ def reboot_recovery_device(timeout=2.0) -> bool:
         dev = captured.get("dev")
         if not dev:
             return False
+        # auto-boot=true olmasa iPhone yenidən başlayıb yenə Recovery-yə düşür
+        try:
+            md.AMRecoveryModeDeviceSetAutoBoot.restype = c_int
+            md.AMRecoveryModeDeviceSetAutoBoot.argtypes = [c_void_p, c_int]
+            log_at("recovery", f"SetAutoBoot rc={md.AMRecoveryModeDeviceSetAutoBoot(dev, 1)}")
+        except Exception as e:
+            log_error("recovery_autoboot", e)
         md.AMRecoveryModeDeviceReboot.restype = c_int
         md.AMRecoveryModeDeviceReboot.argtypes = [c_void_p]
         rc = md.AMRecoveryModeDeviceReboot(dev)
@@ -2810,15 +2817,12 @@ def reboot_to(mode: str) -> str:
             return "iPhone yenidən başladılır ✓"
         return "iPhone tapılmadı və ya Trust edilməyib (telefonda «Güvən» basın)"
     if mode == "iphone_exit":
-        if "pid_1227" in _usb_ids_present():
-            return ("DFU-dan proqramla çıxmaq olmur. Power + Home düymələrini ağ Apple "
-                    "loqosu çıxana qədər basıb saxlayın (Face ID: Volume Up, Volume Down, Side uzun)")
         if reboot_recovery_device():
             return "iPhone Recovery-dən çıxarılır ✓ (normal rejimə)"
         if _apple_recovery_present():
             return ("Avtomatik çıxmadı (iTunes/Apple Devices lazımdır). Əl ilə: Power + Home "
                     "(Face ID modellərində Volume Up, Volume Down, sonra Side) 10 san saxlayın")
-        return "Recovery/DFU rejimində iPhone tapılmadı"
+        return "Recovery rejimində iPhone tapılmadı"
     if mode == "normal":
         # iPhone Trust edilibsə lockdown ilə, qalanı mövcud universal reboot ilə
         if iphone_reboot_mode("normal"):
@@ -10083,7 +10087,7 @@ class App:
             items = (("iphone_restart", "iPhone: yenidən başlat"),
                      ("recovery", "iPhone: Recovery rejiminə sal"),
                      ("iphone_dfu", "iPhone: DFU-ya sal"),
-                     ("iphone_exit", "iPhone: Recovery / DFU-dan çıxar"))
+                     ("iphone_exit", "iPhone: Recovery-dən çıxar"))
         else:
             items = (("normal", "Normal (yenidən başlat)"),
                      ("download", "Download rejimi (Samsung / Odin)"),
@@ -10092,7 +10096,7 @@ class App:
                      ("sideload", "Sideload (Mi Assistant / ADB sideload)"),
                      ("poweroff", "Söndür (power off)"),
                      ("iphone_dfu", "iPhone: DFU-ya sal"),
-                     ("iphone_exit", "iPhone: Recovery / DFU-dan çıxar"))
+                     ("iphone_exit", "iPhone: Recovery-dən çıxar"))
         for mode, txt in items:
             self._tile(win, txt, lambda m=mode: self._mode_pick(m)).pack(fill="x", padx=10, pady=2)
         self._tile(win, "Ləğv et", self._close_mode_win).pack(fill="x", padx=10, pady=(6, 10))
@@ -11090,16 +11094,14 @@ def ensure_dependencies():
 
     # --- HƏR ŞEY VAR: yalnız məlumat göstər ---
     if not pending:
-        ok_lines = "\n".join(f"   ✓  {n}" for n, p, i in status if p)
-        extra = ("\n\nQurula bilmədi (quraşdırıcı tapılmadı):\n"
-                 + "\n".join(f"   ✗  {n}" for n in cant)) if cant else ""
-        try:
-            messagebox.showinfo(
-                "A-SERVICE — Hazırdır",
-                "Bu kompüterdə lazımi komponentlər quraşdırılıb:\n\n"
-                f"{ok_lines}{extra}\n\nProqram işləməyə hazırdır.")
-        except Exception:
-            pass
+        if cant:      # yalnız problem varsa xəbər ver; hər şey qaydasındadırsa sakit aç
+            try:
+                messagebox.showinfo(
+                    "A-SERVICE",
+                    "Qurula bilmədi (quraşdırıcı tapılmadı):\n\n"
+                    + "\n".join(f"   ✗  {n}" for n in cant))
+            except Exception:
+                pass
         _write_marker(marker, status)
         return False
 
