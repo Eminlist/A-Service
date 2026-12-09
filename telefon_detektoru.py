@@ -219,12 +219,24 @@ try:
     os.makedirs(_log_dir, exist_ok=True)
 except Exception:
     _log_dir = _base_dir
-# Bütün proqram logları BİR qovluqda: ...\A-SERVICE\logs
-LOG_DIR = os.path.join(_log_dir, "logs")
-try:
-    os.makedirs(LOG_DIR, exist_ok=True)
-except Exception:
-    LOG_DIR = _log_dir
+# Bütün tarixçə (loglar + history.jsonl) BİR qovluqda: proqramın yanında "history"
+# (yazmaq olmursa LOCALAPPDATA-da ehtiyat). "Tarixçəni sil" bu qovluğu təmizləyir.
+def _pick_history_dir() -> str:
+    for root in (_base_dir, _log_dir):
+        folder = os.path.join(root, "history")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            probe = os.path.join(folder, ".w")
+            with open(probe, "w") as f:
+                f.write("")
+            os.remove(probe)
+            return folder
+        except OSError:
+            continue
+    return _log_dir
+
+
+HISTORY_DIR = LOG_DIR = _pick_history_dir()
 LOG_PATH = os.path.join(LOG_DIR, "telefon_detektoru_log.txt")
 
 # ---- İstifadəçi ayarları (settings.json). EXE yanında "portable.flag" faylı varsa
@@ -1003,7 +1015,7 @@ _last_history = None
 
 
 def _history_path() -> str:
-    return os.path.join(_db_dir(), "history.jsonl")
+    return os.path.join(HISTORY_DIR, "history.jsonl")
 
 
 def history_add(text: str):
@@ -9687,12 +9699,15 @@ class App:
 
     def clear_history(self):
         if not messagebox.askyesno("Tarixçəni sil",
-                                   "Bütün tarixçə həmişəlik silinsin? Bunu geri qaytarmaq olmaz.",
+                                   "Bütün tarixçə və loglar (history qovluğu) həmişəlik silinsin? Bunu geri qaytarmaq olmaz.",
                                    parent=self.win_set):
             return
         global _last_history
         try:
-            open(_history_path(), "w", encoding="utf-8").close()
+            for name in os.listdir(HISTORY_DIR):
+                fp = os.path.join(HISTORY_DIR, name)
+                if os.path.isfile(fp):
+                    os.remove(fp)
             _last_history = None
             self.status_var.set("Tarixçə silindi")
         except Exception as e:
