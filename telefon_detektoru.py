@@ -775,13 +775,18 @@ OTHER_DETAIL = ["Bəyan", "Qeydiyyat", "Batareya", "Patch", "Security patch leve
                 "BT MAC", "USB sürəti", "Touch Panel", "Wi-Fi/BT", "Verified boot", "Sensor",
                 "Casus proqram", "Region/Model №"]
 _APPLE_LABELS = {"iOS", "ECID", "Jailbreak", "Find My", "Aktivləşmə", "Ən son iOS"}
+# iPhone: əsas sahələr və "Ətraflı" altındakılar (Emin-in təsdiq etdiyi sıra).
+APPLE_BASIC = ["Model", "Codename", "iOS", "Find My", "SN", "Serial number",
+               "IMEI", "IMEI 1", "IMEI 2", "Bəyan", "Qeydiyyat", "Yaddaş"]
+APPLE_DETAIL = ["Ən son iOS", "CPU", "Batareya", "Wi-Fi MAC", "BT MAC", "Build",
+                "Baseband", "Aktivləşmə", "Jailbreak", "ECID"]
 
 
 def _block_lists(items):
     """Blokun markasına görə (əsas, ətraflı) sıra siyahıları: Apple köhnə sıranı saxlayır."""
     labels = {lbl for lbl, _ in items}
     if labels & _APPLE_LABELS:
-        return BASIC_LABELS, DETAIL_LABELS
+        return APPLE_BASIC, APPLE_DETAIL
     model = ""
     for lbl, lines in items:
         if lbl == "Model":
@@ -827,6 +832,7 @@ def arrange_block(block: str, show_all: bool, opened: bool) -> str:
         if show_all:
             lines += more
         elif more:
+            lines.append(" ")      # boş sətir: "Ətraflı" bir sətir aşağıda
             lines.append(f"{DETAIL_TOGGLE} {'▴' if opened else '▾'}")
             if opened:
                 lines += more
