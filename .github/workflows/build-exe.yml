@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish to the app-update release"
+        description: "Publish to the app-update release (silent update via Cloudflare)"
         type: boolean
-        default: false
+        default: true
       release_setup:
         description: "Replace Setup.exe in the v3.1.3-setup release"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -50,18 +50,19 @@ jobs:
           path: out/dist/TelefonDetektoru.exe
 
       # Setup.exe: adb (platform-tools) and drivers are not in git, so they are taken
-      # from the previous Setup.exe of the release (unpacked with innoextract).
+      # from the previous Setup.exe of the release (installed silently on the runner).
       - name: Get bundled tools from the previous Setup
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          choco install innosetup innoextract -y --no-progress
+          choco install innosetup -y --no-progress
           gh release download v3.1.3-setup -p Setup.exe -D prev --clobber
-          innoextract -q -d prev\x prev\Setup.exe
+          $p = Start-Process prev\Setup.exe -PassThru -Wait -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /TASKS="" /DIR=C:\prevapp'
+          "previous Setup exit code: $($p.ExitCode)"
           New-Item -ItemType Directory -Force vendor | Out-Null
-          $adb = Get-ChildItem prev\x -Recurse -Filter adb.exe | Select-Object -First 1
-          $vc = Get-ChildItem prev\x -Recurse -Filter VC_redist.x64.exe | Select-Object -First 1
+          $adb = Get-ChildItem C:\prevapp -Recurse -Filter adb.exe | Select-Object -First 1
+          $vc = Get-ChildItem C:\prevapp -Recurse -Filter VC_redist.x64.exe | Select-Object -First 1
           if (-not $adb -or -not $vc) { throw "adb.exe or VC_redist.x64.exe not found in previous Setup" }
           Copy-Item $adb.Directory.FullName vendor\platform-tools -Recurse
           Copy-Item $vc.Directory.FullName vendor\drivers -Recurse
