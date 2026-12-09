@@ -9513,6 +9513,9 @@ class App:
         want_reg = mode in ("reg", "both")
         self._imei_rows = []
         todo = []
+        if all(n in self._imei_cache for n in good):   # hamısı keşdədirsə — yenidən yoxla
+            for n in good:
+                self._imei_cache.pop(n, None)
         for n in good:
             c = self._imei_cache.get(n)
             if c:
@@ -9570,9 +9573,10 @@ class App:
                     label = "yoxlanılmadı"
                 if reg.get("status") and it.get("date"):
                     label = f"{label} ({it['date']})"
-                self._imei_cache[im] = {"beyan": it.get("decl"), "reg": label,
-                                        "note": it.get("note") or "",
-                                        "date": it.get("date")}
+                if it.get("decl") and label != "yoxlanılmadı":   # natamam nəticəni keşləmə
+                    self._imei_cache[im] = {"beyan": it.get("decl"), "reg": label,
+                                            "note": it.get("note") or "",
+                                            "date": it.get("date")}
             note = out.get("note")
             if out.get("need_login"):
                 note = "my.gov.az girişi tələb olunur — «Qeydiyyat» düyməsi ilə bir dəfə giriş edin"
