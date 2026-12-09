@@ -2786,7 +2786,19 @@ def _iphone_diag_restart(device_id, rec) -> int:
 
 
 def reboot_to(mode: str) -> str:
-    """Seçilmiş rejimə salır. mode: normal | download | bootloader | recovery."""
+    """Seçilmiş rejimə salır. mode: normal | download | bootloader | recovery |
+    iphone_restart | iphone_exit."""
+    if mode == "iphone_restart":
+        if iphone_reboot_mode("normal"):
+            return "iPhone yenidən başladılır ✓"
+        return "iPhone tapılmadı və ya Trust edilməyib (telefonda «Güvən» basın)"
+    if mode == "iphone_exit":
+        if reboot_recovery_device():
+            return "iPhone Recovery-dən çıxarılır ✓ (normal rejimə)"
+        if _apple_recovery_present():
+            return ("Avtomatik çıxmadı (iTunes/Apple Devices lazımdır). Əl ilə: Power + Home "
+                    "(Face ID modellərində Volume Up, Volume Down, sonra Side) 10 san saxlayın")
+        return "Recovery/DFU rejimində iPhone tapılmadı"
     if mode == "normal":
         # iPhone Trust edilibsə lockdown ilə, qalanı mövcud universal reboot ilə
         if iphone_reboot_mode("normal"):
@@ -7321,8 +7333,8 @@ class GovImeiChecker:
             href = self._js("location.href") or ""
         except Exception:
             return "unknown"
-        if "mygovid.gov.az" in href and "/auth" in href:
-            return "logged_out"          # IDP giriş səhifəsinə atıldı
+        if "mygovid.gov.az" in href and ("/auth" in href or "grant-permission" in href):
+            return "logged_out"          # IDP giriş/icazə səhifəsinə atıldı
         try:
             if self._js(self._HAS_INPUT_JS):
                 return "ok"
@@ -7872,7 +7884,7 @@ class GovImeiChecker:
                 res["stopped"] = True
                 return
             href = self._js("location.href") or ""
-            if "mygovid.gov.az" in href and "/auth" in href:
+            if "mygovid.gov.az" in href and ("/auth" in href or "grant-permission" in href):
                 res["need_login"] = True
                 res["note"] = "my.gov.az girişi tələb olunur"
                 self.mark_logout("IDP giriş səhifəsi")
@@ -10047,10 +10059,77 @@ class App:
                           ("download", "Download rejimi (Samsung / Odin)"),
                           ("bootloader", "Fastboot (Bootloader) rejimi"),
                           ("recovery", "Recovery rejimi (Android / iPhone)"),
+                          ("iphone_restart", "iPhone: yenidən başlat"),
+                          ("iphone_dfu", "iPhone: DFU-ya sal"),
+                          ("iphone_exit", "iPhone: Recovery / DFU-dan çıxar"),
                           ("sideload", "Sideload (Mi Assistant / ADB sideload)"),
                           ("poweroff", "Söndür (power off)")):
-            self._tile(win, txt, lambda m=mode: self._do_reboot_mode(m)).pack(fill="x", padx=10, pady=2)
+            self._tile(win, txt, lambda m=mode: self._mode_pick(m)).pack(fill="x", padx=10, pady=2)
         self._tile(win, "Ləğv et", self._close_mode_win).pack(fill="x", padx=10, pady=(6, 10))
+
+    def _mode_pick(self, m):
+        if m == "iphone_dfu":
+            self._close_mode_win()
+            self._iphone_dfu_dialog()
+        else:
+            self._do_reboot_mode(m)
+
+    def _iphone_dfu_dialog(self):
+        """iPhone DFU rejimi: proqram DFU-nu məcburi edə bilmir, düymə kombinasiyası lazımdır.
+        Addım-addım təlimat göstərir və DFU (USB PID 1227) aşkarlananda bildirir."""
+        win = tk.Toplevel(self.root)
+        win.title("iPhone — DFU rejimi")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.configure(bg=self.BG)
+        win.geometry(f"+{max(0, self.root.winfo_x() - 400)}+{self.root.winfo_y() + 40}")
+        steps = (
+            "iPhone-u kabellə qoşun, sonra modelinizə görə:\n"
+            "\n"
+            "• iPhone 6s / SE (1-ci nəsil):\n"
+            "  Power + Home 8 san saxlayın, Power-u buraxın, Home-u 5 san saxlayın.\n"
+            "\n"
+            "• iPhone 7 / 7 Plus:\n"
+            "  Power + Volume Down 8 san saxlayın, Power-u buraxın, Volume Down-u 5 san saxlayın.\n"
+            "\n"
+            "• iPhone 8 və yeni (Face ID, SE 2/3):\n"
+            "  Volume Up (tez), Volume Down (tez), Side-ı ekran qaralana qədər (~10 san) saxlayın;\n"
+            "  sonra Side + Volume Down 5 san, Side-ı buraxın, Volume Down-u 5 san saxlayın.\n"
+            "\n"
+            "DFU-da ekran tam qara qalır.")
+        tk.Label(win, text=steps, bg=self.BG, fg=self.FG, font=(UI_FONT, 9),
+                 justify="left", anchor="w").pack(anchor="w", padx=12, pady=(10, 6))
+        status = tk.StringVar(value="DFU gözlənilir…")
+        tk.Label(win, textvariable=status, bg=self.BG, fg=self.ACCENT,
+                 font=(UI_FONT, 10, "bold")).pack(anchor="w", padx=12, pady=(0, 6))
+        state = {"job": None}
+
+        def poll():
+            try:
+                if not win.winfo_exists():
+                    return
+                ids = _usb_ids_present()
+                if "pid_1227" in ids:
+                    status.set("DFU rejimi aşkarlandı ✓")
+                elif "pid_1281" in ids:
+                    status.set("Hazırda Recovery rejimindədir (DFU deyil)")
+                else:
+                    status.set("DFU gözlənilir…")
+                state["job"] = win.after(500, poll)
+            except Exception:
+                pass
+
+        def close():
+            try:
+                if state["job"]:
+                    win.after_cancel(state["job"])
+            except Exception:
+                pass
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        self._tile(win, "Bağla", close).pack(fill="x", padx=12, pady=(0, 10))
+        poll()
 
     def _close_mode_win(self):
         win = getattr(self, "win_mode", None)
