@@ -81,7 +81,8 @@ def _app_version() -> str:
         return "S25-41"
 
 
-APP_VERSION = _app_version()   # yeni versiyanın işlədiyini yoxlamaq üçün
+APP_VERSION = _app_version()   # yeni versiyanın işlədiyini yoxlamaq üçün (yeniləmə üçün tarix)
+APP_RELEASE = "3.1.3 Rev. 001"  # başlıqda göstərilən proqram versiyası
 
 
 def find_tool(name):
@@ -8111,7 +8112,7 @@ class App:
         self._leave_job = None
         self._hold_until = 0.0     # yeni telefon qoşulanda pəncərə bu vaxta qədər açıq qalır
         self._autohide_job = None
-        self.AUTOHIDE_MS = 10000   # məlumat 10 saniyə göründükdən sonra nişana yığışır
+        self.AUTOHIDE_MS = 1500    # mausu pəncərədən çəkəndə 1.5 saniyə sonra nişana yığışır
 
         self.full = tk.Frame(root, bg=self.BG)
         self.full.pack(fill="both", expand=True)
@@ -8165,7 +8166,7 @@ class App:
         gear.bind("<Button-1>", lambda e: self.open_settings())
         gear.bind("<Enter>", lambda e: gear.config(fg=self.ACCENT))
         gear.bind("<Leave>", lambda e: gear.config(fg=self.MUT))
-        ver_chip = tk.Label(bar, text=APP_VERSION, bg=self.BTN_BG, fg=self.MUT,
+        ver_chip = tk.Label(bar, text=APP_RELEASE, bg=self.BTN_BG, fg=self.MUT,
                             font=(UI_FONT, 7), padx=6, pady=1)
         ver_chip.pack(side="right", padx=(0, 7))
         self._drag = (0, 0)
@@ -8597,6 +8598,9 @@ class App:
         """Nişana klik / qısayol: tam proqram açılır ve 10 s toxunulmaz qalır
         (siçan hələ nişanın üstündedir — derhal gizlenmesin)."""
         self._hold_until = time.time() + self.AUTOHIDE_MS / 1000
+        # Tam pəncərə ekranın ORTASINDA açılsın (badge-in hündürlüyündən asılı deyil)
+        left, top, right, bottom = self._monitor_rect_tk()
+        self._top = max(top, top + (bottom - top - self.FULL_H) // 2)
         self._show("full")
 
     MAX_INFO_LINES = 30   # bundan çox sətir olarsa mətn sürüşdürülür
@@ -10712,6 +10716,10 @@ class App:
         if getattr(self, "_closing", False):
             return
         self._closing = True
+        # Tk döngüsü məşğul olsa belə proses 1.5 saniyədən sonra mütləq bitsin
+        watchdog = threading.Timer(1.5, lambda: os._exit(0))
+        watchdog.daemon = True
+        watchdog.start()
         # pəncərə dərhal yox olsun (brauzer bağlanması arxa planda gedir)
         try:
             self.root.withdraw()
@@ -10750,8 +10758,8 @@ class App:
         self._close_wait(0)
 
     def _close_wait(self, ticks):
-        """Hər 100 ms yoxlayır; bitəndə və ya 1 saniyə keçəndə pəncərəni məhv edir."""
-        if self._close_done.is_set() or ticks >= 10:
+        """Hər 100 ms yoxlayır; bitəndə və ya 1.5 saniyə keçəndə pəncərəni məhv edir."""
+        if self._close_done.is_set() or ticks >= 15:
             try:
                 self.root.destroy()
             except Exception:
@@ -11147,6 +11155,7 @@ def main():
         App(root)             # overrideredirect(True) burada qoyulur
         root.deiconify()      # ANCAQ indi göstər — taskbar-da ikon yaranmasın
         root.mainloop()
+        os._exit(0)           # pəncərə bağlananda prosesi dərhal bitir (alt proseslər gözləmir)
     except Exception as e:
         log_error("main", e)
         try:

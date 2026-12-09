@@ -17,7 +17,7 @@ function gh(env, path, extra = {}) {
     redirect: "follow",
     ...extra,
     headers: {
-      Authorization: "Bearer " + env.GH_TOKEN,
+      Authorization: "Bearer " + env.GH_UPDATE_TOKEN,
       "User-Agent": "a-service-worker",
       "X-GitHub-Api-Version": "2022-11-28",
       ...(extra.headers || {}),
@@ -59,12 +59,12 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/update/meta") {
-      const live = env.GH_TOKEN ? await updateMeta(env).catch(() => null) : null;
+      const live = env.GH_UPDATE_TOKEN ? await updateMeta(env).catch(() => null) : null;
       return new Response(live || (await env.CSC_DB.get("upd_meta")) || "{}", { headers: CORS });
     }
     const m = url.pathname.match(/^\/update\/chunk\/(\d{1,3})$/);
     if (req.method === "GET" && m) {
-      if (env.GH_TOKEN) {
+      if (env.GH_UPDATE_TOKEN) {
         const live = await updateChunk(env, +m[1]).catch(() => null);
         if (live && live.status !== 404 && live.status !== 502) return live;
       }
