@@ -4,7 +4,7 @@
   #define VendorDir "E:\Claude\_analiz_td"
 #endif
 #define AppName "A-SERVICE"
-#define AppVer "1.3"
+#define AppVer "3.1.3 Rev. 001"
 #define AppExe "TelefonDetektoru.exe"
 
 [Setup]
@@ -14,7 +14,7 @@ AppVersion={#AppVer}
 AppVerName={#AppName} {#AppVer}
 AppPublisher=A-SERVICE
 AppComments=Telefon aşkarlama və diaqnostika proqramı
-VersionInfoVersion={#AppVer}.0.0
+VersionInfoVersion=3.1.3.1
 VersionInfoCompany=A-SERVICE
 VersionInfoDescription=A-SERVICE quraşdırma sihirbazı
 VersionInfoProductName={#AppName}
