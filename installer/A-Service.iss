@@ -4,7 +4,7 @@
   #define VendorDir "E:\Claude\_analiz_td"
 #endif
 #define AppName "A-SERVICE"
-#define AppVer "3.1.3 Rev. 001"
+#define AppVer "3.1.3 Rev. 003"
 #define AppExe "TelefonDetektoru.exe"
 
 [Setup]
@@ -14,11 +14,11 @@ AppVersion={#AppVer}
 AppVerName={#AppName} {#AppVer}
 AppPublisher=A-SERVICE
 AppComments=Telefon aşkarlama və diaqnostika proqramı
-VersionInfoVersion=3.1.3.1
+VersionInfoVersion=3.1.3.3
 VersionInfoCompany=A-SERVICE
 VersionInfoDescription=A-SERVICE quraşdırma sihirbazı
 VersionInfoProductName={#AppName}
-DefaultDirName=E:\Claude\A-Service
+DefaultDirName={autopf}\A-SERVICE
 DisableDirPage=no
 DirExistsWarning=no
 UsePreviousAppDir=yes
@@ -59,7 +59,9 @@ Source: "{#VendorDir}\drivers\*"; DestDir: "{app}\drivers"; Flags: ignoreversion
 #endif
 
 [Dirs]
-; Baza (DB) proqramla eyni qovluqda saxlanır; hər istifadəçi yaza bilsin
+; Bütün data (DB, tarixçə, ayarlar, CSC bazası) quraşdırma qovluğundadır; istifadəçi yaza bilsin
+; (həm data, həm yeniləmə üçün). Standart yol Program Files-dır.
+Name: "{app}"; Permissions: users-modify
 Name: "{app}\DB"; Permissions: users-modify
 
 [Icons]
@@ -77,8 +79,11 @@ Filename: "schtasks.exe"; Parameters: "/Delete /TN A-SERVICE /F"; Flags: runhidd
 Filename: "taskkill.exe"; Parameters: "/F /T /IM {#AppExe}"; Flags: runhidden; RunOnceId: "KillApp"
 
 [UninstallDelete]
+; Zombi silmə: quraşdırma qovluğu və köhnə LOCALAPPDATA/APPDATA qalıqları
+Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\A-SERVICE"
+Type: filesandordirs; Name: "{localappdata}\TelefonDetektoru"
 Type: filesandordirs; Name: "{userappdata}\A-SERVICE"
-Type: filesandordirs; Name: "{app}\platform-tools"
 
 [Code]
 #ifndef BUNDLED_TOOLS
@@ -177,8 +182,7 @@ begin
 #endif
   if CurStep = ssPostInstall then
   begin
-    Dir := ExpandConstant('{userappdata}\A-SERVICE');
-    ForceDirectories(Dir);
+    Dir := ExpandConstant('{app}');
     if WizardIsTaskSelected('autostart') then
       DeleteFile(Dir + '\autostart_off')
     else

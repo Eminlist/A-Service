@@ -82,7 +82,7 @@ def _app_version() -> str:
 
 
 APP_VERSION = _app_version()   # yeni versiyanın işlədiyini yoxlamaq üçün (yeniləmə üçün tarix)
-APP_RELEASE = "3.1.3 Rev. 001"  # başlıqda göstərilən proqram versiyası
+APP_RELEASE = "3.1.3 Rev. 003"  # başlıqda göstərilən proqram versiyası
 
 
 def find_tool(name):
@@ -214,12 +214,42 @@ UI_FONT = "Times New Roman"   # interfeys şrifti; telefon məlumatı/cədvəl/t
 # Xəta baş verərsə, exe-nin yanında log faylına yazırıq ki, izlənilə bilsin
 # (--windowed rejimdə konsol olmadığı üçün başqa yolla xətanı görmək olmaz)
 _base_dir = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
-# Program Files-a quraşdırılanda EXE-nin yanına yazmaq olmur → loglar LOCALAPPDATA-da
-_log_dir = os.path.join(os.environ.get("LOCALAPPDATA") or _base_dir, "A-SERVICE")
-try:
-    os.makedirs(_log_dir, exist_ok=True)
-except Exception:
-    _log_dir = _base_dir
+# Bütün data (ayarlar, CSC bazası, tarixçə) quraşdırılmış qovluqda saxlanır.
+# Yazmaq olmursa (Program Files, icazə yoxdursa) ehtiyat olaraq LOCALAPPDATA-da.
+def _pick_data_dir() -> str:
+    fallback = os.path.join(os.environ.get("LOCALAPPDATA") or _base_dir, "A-SERVICE")
+    for root in (_base_dir, fallback):
+        try:
+            os.makedirs(root, exist_ok=True)
+            probe = os.path.join(root, ".w")
+            with open(probe, "w") as f:
+                f.write("")
+            os.remove(probe)
+            return root
+        except OSError:
+            continue
+    return _base_dir
+
+
+_log_dir = _pick_data_dir()
+
+
+def _migrate_old_data():
+    """Köhnə versiyanın ayarlarını və CSC bazasını (LOCALAPPDATA) yeni yerə bir dəfə köçürür."""
+    import shutil
+    old = os.path.join(os.environ.get("LOCALAPPDATA") or "", "A-SERVICE")
+    if not os.path.isdir(old) or os.path.abspath(old) == os.path.abspath(_log_dir):
+        return
+    for name in ("settings.json", "csc_by_model.json"):
+        src, dst = os.path.join(old, name), os.path.join(_log_dir, name)
+        if os.path.isfile(src) and not os.path.exists(dst):
+            try:
+                shutil.copy2(src, dst)
+            except OSError:
+                pass
+
+
+_migrate_old_data()
 # Bütün tarixçə (loglar + history.jsonl) BİR qovluqda: proqramın yanında "history"
 # (yazmaq olmursa LOCALAPPDATA-da ehtiyat). "Tarixçəni sil" bu qovluğu təmizləyir.
 def _pick_history_dir() -> str:
@@ -10894,10 +10924,9 @@ def _elevate_run_wait(cmd_file):
 
 
 def _setup_marker():
-    """İlk-açılış yoxlamasının bir dəfə olduğunu qeyd edən fayl (hər KOMP üçün
-    ayrı — LOCALAPPDATA-da; başqa compya köçürəndə orada yenidən işləyir)."""
-    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
-    return os.path.join(base, "A-SERVICE", "setup_done.txt")
+    """İlk-açılış yoxlamasının bir dəfə olduğunu qeyd edən fayl (quraşdırılmış qovluqda;
+    silinəndə birlikdə gedir)."""
+    return os.path.join(_log_dir, "setup_done.txt")
 
 
 def _write_marker(path, status=None):
@@ -11054,7 +11083,7 @@ AUTOSTART_TASK = "A-SERVICE"
 
 
 def _autostart_off_marker():
-    return os.path.join(os.environ.get("APPDATA", ""), "A-SERVICE", "autostart_off")
+    return os.path.join(_log_dir, "autostart_off")
 
 
 def _autostart_lnk():
