@@ -1,0 +1,52 @@
+name: Build EXE
+
+# Manual run: Actions tab -> "Build EXE" -> Run workflow.
+# The EXE is always attached to the run as an artifact.
+# Tick "publish" to also upload it to the "app-update" release (silent update for every PC).
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to the app-update release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pyinstaller pywin32 wmi comtypes pyserial
+
+      - name: Syntax check
+        run: python -m py_compile telefon_detektoru.py i18n_ui.py
+
+      - name: Build EXE
+        run: python -m PyInstaller TelefonDetektoru.spec --noconfirm --distpath out/dist --workpath out/build
+
+      - name: Check EXE
+        shell: bash
+        run: |
+          test -f out/dist/TelefonDetektoru.exe
+          ls -l out/dist/TelefonDetektoru.exe
+          cat build_stamp.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TelefonDetektoru-exe
+          path: out/dist/TelefonDetektoru.exe
+
+      - name: Publish update
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python cloudflare/publish_update.py
