@@ -10055,15 +10055,25 @@ class App:
                  font=(UI_FONT, 10, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
         self._busy = True
         win.protocol("WM_DELETE_WINDOW", lambda: self._close_mode_win())
-        for mode, txt in (("normal", "Normal (yenidən başlat)"),
-                          ("download", "Download rejimi (Samsung / Odin)"),
-                          ("bootloader", "Fastboot (Bootloader) rejimi"),
-                          ("recovery", "Recovery rejimi (Android / iPhone)"),
-                          ("iphone_restart", "iPhone: yenidən başlat"),
-                          ("iphone_dfu", "iPhone: DFU-ya sal"),
-                          ("iphone_exit", "iPhone: Recovery / DFU-dan çıxar"),
-                          ("sideload", "Sideload (Mi Assistant / ADB sideload)"),
-                          ("poweroff", "Söndür (power off)")):
+        try:
+            apple = bool(usbmux_devices()) or _apple_recovery_present()
+        except Exception:
+            apple = False
+        if apple:   # iPhone qoşuludur: yalnız iPhone üçün keçərli seçimlər
+            items = (("iphone_restart", "iPhone: yenidən başlat"),
+                     ("recovery", "iPhone: Recovery rejiminə sal"),
+                     ("iphone_dfu", "iPhone: DFU-ya sal"),
+                     ("iphone_exit", "iPhone: Recovery / DFU-dan çıxar"))
+        else:
+            items = (("normal", "Normal (yenidən başlat)"),
+                     ("download", "Download rejimi (Samsung / Odin)"),
+                     ("bootloader", "Fastboot (Bootloader) rejimi"),
+                     ("recovery", "Recovery rejimi (Android)"),
+                     ("sideload", "Sideload (Mi Assistant / ADB sideload)"),
+                     ("poweroff", "Söndür (power off)"),
+                     ("iphone_dfu", "iPhone: DFU-ya sal"),
+                     ("iphone_exit", "iPhone: Recovery / DFU-dan çıxar"))
+        for mode, txt in items:
             self._tile(win, txt, lambda m=mode: self._mode_pick(m)).pack(fill="x", padx=10, pady=2)
         self._tile(win, "Ləğv et", self._close_mode_win).pack(fill="x", padx=10, pady=(6, 10))
 
