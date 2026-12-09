@@ -9559,7 +9559,15 @@ class App:
             for im in todo:
                 it = (out.get("items") or {}).get(im) or {}
                 reg = it.get("reg") or {}
-                label = reg.get("label") or reg.get("status") or "?"
+                st = reg.get("status")
+                if st == "credit":          # kredit: təchizatçının adı (məs. Vorld Telekom MMC)
+                    label = reg.get("label") or "Kredit"
+                elif st == "unreg":         # qeydiyyat yoxdur
+                    label = "X"
+                elif st == "ok":
+                    label = "Qeydiyyatdan keçib"
+                else:                       # cavab alınmadı / tanınmadı
+                    label = "yoxlanılmadı"
                 if reg.get("status") and it.get("date"):
                     label = f"{label} ({it['date']})"
                 self._imei_cache[im] = {"beyan": it.get("decl"), "reg": label,
