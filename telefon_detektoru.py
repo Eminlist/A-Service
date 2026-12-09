@@ -10709,6 +10709,14 @@ class App:
         ent.bind("<Return>", go)
 
     def on_close(self):
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
+        # pəncərə dərhal yox olsun (brauzer bağlanması arxa planda gedir)
+        try:
+            self.root.withdraw()
+        except Exception:
+            pass
         for k, v in list(self._active.items()):
             if self._is_phone_key(k):
                 history_add(v)
@@ -10722,14 +10730,34 @@ class App:
             self.keeper.stop()
         except Exception:
             pass
-        self._gov.close()
         self._cancel_popup_timer()
         self._hide_info_popup()
         try:
             self._save_badge_pos()          # bağlananda mövqe itməsin
         except Exception:
             pass
-        self.root.destroy()
+        # Chrome/sessiya bağlanışı ayrı thread-də; Tk-nı 4 saniyədən çox bloklamır
+        self._close_done = threading.Event()
+
+        def _finish():
+            try:
+                self._gov.close()
+            except Exception:
+                pass
+            finally:
+                self._close_done.set()
+        threading.Thread(target=_finish, daemon=True).start()
+        self._close_wait(0)
+
+    def _close_wait(self, ticks):
+        """Hər 100 ms yoxlayır; bitəndə və ya 1 saniyə keçəndə pəncərəni məhv edir."""
+        if self._close_done.is_set() or ticks >= 10:
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+        else:
+            self.root.after(100, self._close_wait, ticks + 1)
 
 
 # =========================================================================
