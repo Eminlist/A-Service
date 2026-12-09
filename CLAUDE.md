@@ -54,3 +54,13 @@
 - Edit with minimal diffs; never rewrite unchanged parts of a file.
 - Follow `.claudeignore`: never inspect image, font, lock, build or log files.
 - Before creating a new component/route, match the structure of existing files.
+
+## A-Service build and release
+- Cloud sessions cannot reach `E:\Claude\A-Service` on the PC. Work through GitHub (`Eminlist/A-Service`); Emin runs `git pull` locally. Never touch or delete program data on the PC.
+- Build: Actions workflow "Build EXE" (manual dispatch, runs on Windows). It builds the EXE and `Setup.exe` (`installer/A-Service.iss`). Inputs `publish` and `release_setup` default to true.
+  - `Setup.exe` replaces the asset of release `v3.1.3-setup` (Emin's download and update source).
+  - The EXE goes to release `app-update`; the Cloudflare Worker serves it as the silent update to every PC.
+- adb (`platform-tools`) and `drivers` are not in git. The workflow installs the previous `Setup.exe` silently on the runner and copies them from it. Never delete the `v3.1.3-setup` asset; the build fails if Setup is under 100 MB (tools missing).
+- Logs and history live in the `history\` folder next to the program (fallback `%LOCALAPPDATA%\A-SERVICE\history`). "Clear history" empties it.
+- Tests: `python -m pytest tests` (field order, CSC list order). The program itself cannot run on Linux, so UI changes are checked by Emin on the built EXE.
+- The cloud stop-hook "unpushed commit, no remote branch" warning is a false alarm after a squash merge (the branch is deleted on GitHub). Do not rewrite history or force-push to silence it.
