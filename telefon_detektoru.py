@@ -2259,6 +2259,14 @@ IPHONE_CPID_FAMILY = {
 # BDID onluq ədəd). Mənbə: ipsw.me cihaz bazası.
 RECOVERY_MODELS = {
     "8015:6": "iPhone X (iPhone10,3)", "8015:14": "iPhone X (iPhone10,6)",
+    # A9 / A10 / A11 (CPID:BDID — ipsw.me API ilə yoxlanıb; 3uTools da eyni verir)
+    "8000:4": "iPhone 6s (iPhone8,1)", "8003:4": "iPhone 6s (iPhone8,1)",
+    "8000:6": "iPhone 6s Plus (iPhone8,2)", "8003:6": "iPhone 6s Plus (iPhone8,2)",
+    "8003:2": "iPhone SE (iPhone8,4)",
+    "8010:8": "iPhone 7 (iPhone9,1)", "8010:10": "iPhone 7 Plus (iPhone9,2)",
+    "8010:12": "iPhone 7 (iPhone9,3)", "8010:14": "iPhone 7 Plus (iPhone9,4)",
+    "8015:2": "iPhone 8 (iPhone10,1)", "8015:4": "iPhone 8 Plus (iPhone10,2)",
+    "8015:10": "iPhone 8 (iPhone10,4)", "8015:12": "iPhone 8 Plus (iPhone10,5)",
     "8020:14": "iPhone XS (iPhone11,2)", "8020:10": "iPhone XS Max CN (iPhone11,4)",
     "8020:26": "iPhone XS Max (iPhone11,6)", "8020:12": "iPhone XR (iPhone11,8)",
     "8030:4": "iPhone 11 (iPhone12,1)", "8030:6": "iPhone 11 Pro (iPhone12,3)",
@@ -2299,10 +2307,13 @@ def iphone_recovery_info(did: str) -> dict:
     if not model:
         model = f"iPhone (CPID {cpid.group(1)})" if cpid else "iPhone"
 
+    fam = IPHONE_CPID_FAMILY.get(cpid.group(1), "") if cpid else ""
+    chip = re.search(r"\((A\d+[^)]*)\)", fam)
     return {
         "model": model,
         "sn": srnm.group(1) if srnm else None,
         "ecid": ecid.group(1).lstrip("0") if ecid else None,
+        "cpu": chip.group(1) if chip else None,
         "mode": "Recovery" if "PID_1281" in did else "DFU",
     }
 
@@ -2799,6 +2810,9 @@ def reboot_to(mode: str) -> str:
             return "iPhone yenidən başladılır ✓"
         return "iPhone tapılmadı və ya Trust edilməyib (telefonda «Güvən» basın)"
     if mode == "iphone_exit":
+        if "pid_1227" in _usb_ids_present():
+            return ("DFU-dan proqramla çıxmaq olmur. Power + Home düymələrini ağ Apple "
+                    "loqosu çıxana qədər basıb saxlayın (Face ID: Volume Up, Volume Down, Side uzun)")
         if reboot_recovery_device():
             return "iPhone Recovery-dən çıxarılır ✓ (normal rejimə)"
         if _apple_recovery_present():
