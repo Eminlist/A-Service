@@ -728,6 +728,37 @@ DETAIL_LABELS = ["SN", "Serial number", "AP version", "BL version",
                  "Verified boot", "Sensor", "Casus proqram", "Root"]
 DETAIL_TOGGLE = "Ətraflı"
 
+# Samsung sırası (Model … Root görünür, qalanı "Ətraflı" altında).
+SAMSUNG_BASIC = ["Model", "Codename", "Bit", "IMEI", "IMEI 1", "IMEI 2", "CPU", "CSC",
+                 "FRP", "Android version", "OneUI version", "Bootloader", "RAM", "Yaddaş",
+                 "Root"]
+SAMSUNG_DETAIL = ["Bəyan", "Qeydiyyat", "SN", "Serial number", "AP version", "BL version",
+                  "CP version", "CSC version", "Batareya", "Patch", "Security patch level",
+                  "SIM", "BT MAC", "USB sürəti", "Touch Panel", "Wi-Fi/BT", "Verified boot",
+                  "Sensor", "Casus proqram"]
+# Digər Android-lər (Xiaomi, Motorola və s.).
+OTHER_BASIC = ["Model", "Codename", "Kod", "IMEI", "IMEI 1", "IMEI 2", "MIUI", "HyperOS",
+               "OS", "Android", "Android version", "CPU", "Bootloader", "FRP", "RAM", "Yaddaş",
+               "Root"]
+OTHER_DETAIL = ["Bəyan", "Qeydiyyat", "Batareya", "Patch", "Security patch level", "SIM",
+                "BT MAC", "USB sürəti", "Touch Panel", "Wi-Fi/BT", "Verified boot", "Sensor",
+                "Casus proqram", "Region/Model №"]
+_APPLE_LABELS = {"iOS", "ECID", "Jailbreak", "Find My", "Aktivləşmə", "Ən son iOS"}
+
+
+def _block_lists(items):
+    """Blokun markasına görə (əsas, ətraflı) sıra siyahıları: Apple köhnə sıranı saxlayır."""
+    labels = {lbl for lbl, _ in items}
+    if labels & _APPLE_LABELS:
+        return BASIC_LABELS, DETAIL_LABELS
+    model = ""
+    for lbl, lines in items:
+        if lbl == "Model":
+            model = lines[0].split(" : ", 1)[-1].strip().upper()
+    if model.startswith("SM-") or labels & {"OneUI version", "AP version", "CSC version"}:
+        return SAMSUNG_BASIC, SAMSUNG_DETAIL
+    return OTHER_BASIC, OTHER_DETAIL
+
 
 def _az_label(label):
     """Tərcümə olunmuş etiketi (ru/en) Azərbaycanca açara qaytarır."""
@@ -754,10 +785,11 @@ def arrange_block(block: str, show_all: bool, opened: bool) -> str:
             out.append(phone)
             continue
         alerts = [it for it in items if it[0] in ("", "Qeyd")]
-        basic = sorted((it for it in items if it[0] in BASIC_LABELS),
-                       key=lambda it: BASIC_LABELS.index(it[0]))
-        detail = sorted((it for it in items if it[0] in DETAIL_LABELS),
-                        key=lambda it: DETAIL_LABELS.index(it[0]))
+        b_lbls, d_lbls = _block_lists(items)
+        basic = sorted((it for it in items if it[0] in b_lbls),
+                       key=lambda it: b_lbls.index(it[0]))
+        detail = sorted((it for it in items if it[0] in d_lbls and it not in basic),
+                        key=lambda it: d_lbls.index(it[0]))
         rest = [it for it in items if it not in alerts and it not in basic and it not in detail]
         lines = [l for it in basic + alerts for l in it[1]]
         more = [l for it in detail + rest for l in it[1]]
@@ -5554,6 +5586,7 @@ def format_samsung_block(info: dict, with_adb: bool = True) -> str:
     imei = pick(info.get("imei"), extras.get("imei"), cache.get("imei"), luhn=True)
     imei2 = pick(info.get("imei2"), extras.get("imei2"), cache.get("imei2"), luhn=True)
     bootloader = pick(extras.get("bootloader"), cache.get("bootloader"))
+    frp = pick(info.get("frp"), extras.get("frp"))
     cpu = pick(info.get("cpu"), adb.get("cpu"), cache.get("cpu"))
     storage = pick(info.get("storage"), extras.get("storage"), cache.get("storage"))
     cn = samsung_codename(model) or cache.get("codename")
@@ -5580,6 +5613,8 @@ def format_samsung_block(info: dict, with_adb: bool = True) -> str:
         f"Bit : {bit}" if bit else None,
         f"CSC : {csc}" if csc else None,
         f"Bootloader : {bootloader}" if bootloader else None,
+        f"FRP : {frp}" if frp else None,
+        f"Root : {extras.get('root')}" if extras.get("root") else None,
         # --- Ətraflı ▾ ---
         f"SN : {sn}" if sn else None,
         f"AP version : {ap}" if ap else None,
@@ -9988,15 +10023,18 @@ class App:
         
         # Bilinen CSC kodları dropdown-u + əl ilə yazmaq imkanı
         csc_model = adb_model()
-        csc_codes = adb_supported_csc()
-        csc_src = "telefon (ADB)"
-        if csc_codes:
-            csc_db_learn(csc_model, csc_codes)         # real siyahı → ortaq bazaya
-        else:
-            csc_codes, csc_src = csc_for_model(csc_model)
-            if not csc_codes:
-                csc_codes, csc_src = sorted(CSC_NAMES.keys()), "ümumi siyahı"
-        tk.Label(win, text=f"{csc_model or 'model bilinmir'} — mənbə: {csc_src}", bg=self.BG,
+        phone_codes = adb_supported_csc()
+        if phone_codes:
+            csc_db_learn(csc_model, phone_codes)       # real siyahı → ortaq bazaya
+        # Region məhdudiyyəti yoxdur: əvvəl telefonun/bazanın kodları, sonra bütün məlum CSC-lər
+        csc_src = "telefon (ADB)" if phone_codes else ""
+        csc_codes = list(phone_codes)
+        db_codes, db_src = csc_for_model(csc_model)
+        csc_src = csc_src or db_src or "ümumi siyahı"
+        for code in db_codes + sorted(CSC_NAMES.keys()):
+            if code not in csc_codes:
+                csc_codes.append(code)
+        tk.Label(win, text=f"{csc_model or 'model bilinmir'} — mənbə: {csc_src} + hamısı", bg=self.BG,
                  fg=self.MUT, font=(UI_FONT, 8)).pack(anchor="w", padx=10)
         csc_display = [f"{code} — {CSC_NAMES.get(code, L('telefon dəstəkləyir'))}" for code in csc_codes]
         csc_var = tk.StringVar(value=csc_display[0] if csc_display else "")
