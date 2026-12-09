@@ -4947,6 +4947,15 @@ CSC_NAMES = {
     "ARO": "Argentina", "AMO": "İspaniya (Orange)", "PHE": "İspaniya (kilidsiz)",
     "AMN": "İspaniya (Movistar)", "NEE": "Şimali Avropa", "TEN": "Norveç",
 }
+CSC_NAMES.update({
+    "THL": "Tailand", "CAM": "Tailand (bəzi seriyalar)", "MYM": "Tailand (bəzi seriyalar)",
+    "BNG": "Banqladeş", "BKD": "Banqladeş (alternativ)", "NPL": "Nepal",
+    "SLK": "Şri-Lanka", "TUN": "Tunis", "LYS": "Liviya", "BTC": "Liviya (alternativ)",
+    "LAO": "Laos",
+})
+# CSC dəyişmə siyahısında ƏN ƏVVƏL gələn kodlar (bu sırada)
+CSC_PRIORITY = ["INS", "THL", "CAM", "MYM", "XXV", "EGY", "ILO", "BNG", "BKD", "NPL", "SLK",
+                "TUN", "LYS", "BTC", "LAO", "SEK"]
 
 CSC_SEQUENCE = (
     ("AT+KSTRINGB=0,3", 3.0), ("AT+DUMPCTRL=1,0", 3.0), ("AT+DEBUGLVC=0,5", 3.0),
@@ -10028,10 +10037,10 @@ class App:
             csc_db_learn(csc_model, phone_codes)       # real siyahı → ortaq bazaya
         # Region məhdudiyyəti yoxdur: əvvəl telefonun/bazanın kodları, sonra bütün məlum CSC-lər
         csc_src = "telefon (ADB)" if phone_codes else ""
-        csc_codes = list(phone_codes)
+        csc_codes = list(CSC_PRIORITY)
         db_codes, db_src = csc_for_model(csc_model)
         csc_src = csc_src or db_src or "ümumi siyahı"
-        for code in db_codes + sorted(CSC_NAMES.keys()):
+        for code in phone_codes + db_codes + sorted(CSC_NAMES.keys()):
             if code not in csc_codes:
                 csc_codes.append(code)
         tk.Label(win, text=f"{csc_model or 'model bilinmir'} — mənbə: {csc_src} + hamısı", bg=self.BG,
