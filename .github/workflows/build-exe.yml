@@ -10,6 +10,10 @@ on:
         description: "Publish to the app-update release"
         type: boolean
         default: false
+      release_setup:
+        description: "Replace Setup.exe in the v3.1.3-setup release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,6 +48,45 @@ jobs:
         with:
           name: TelefonDetektoru-exe
           path: out/dist/TelefonDetektoru.exe
+
+      # Setup.exe: adb (platform-tools) and drivers are not in git, so they are taken
+      # from the previous Setup.exe of the release (unpacked with innoextract).
+      - name: Get bundled tools from the previous Setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          choco install innosetup innoextract -y --no-progress
+          gh release download v3.1.3-setup -p Setup.exe -D prev --clobber
+          innoextract -q -d prev\x prev\Setup.exe
+          New-Item -ItemType Directory -Force vendor | Out-Null
+          $adb = Get-ChildItem prev\x -Recurse -Filter adb.exe | Select-Object -First 1
+          $vc = Get-ChildItem prev\x -Recurse -Filter VC_redist.x64.exe | Select-Object -First 1
+          if (-not $adb -or -not $vc) { throw "adb.exe or VC_redist.x64.exe not found in previous Setup" }
+          Copy-Item $adb.Directory.FullName vendor\platform-tools -Recurse
+          Copy-Item $vc.Directory.FullName vendor\drivers -Recurse
+          Get-ChildItem vendor | Format-Table Name
+
+      - name: Build Setup
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVendorDir=$PWD\vendor" installer\A-Service.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $size = (Get-Item out\Setup.exe).Length
+          "Setup.exe size: $size"
+          if ($size -lt 100MB) { throw "Setup.exe is too small, tools were not bundled" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Setup
+          path: out/Setup.exe
+
+      - name: Replace Setup.exe in the release
+        if: ${{ inputs.release_setup }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v3.1.3-setup out\Setup.exe --clobber
 
       - name: Publish update
         if: ${{ inputs.publish }}
