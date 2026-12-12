@@ -6935,8 +6935,14 @@ class IPhoneWatcher(threading.Thread):
         if isinstance(ex.get("activation"), str) and ex["activation"]:
             info["activation"] = ex["activation"]
         if tr.get("find_my") is not None:
-            info["fmip"] = "AÇIQ ⚠ (iCloud kilidi VAR)" if tr["find_my"] \
-                else "SÖNÜLÜ ✓ (təmiz, kilid yoxdur)"
+            if tr["find_my"]:
+                info["fmip"] = "AÇIQ ⚠ (iCloud kilidi VAR)"
+            elif (ex.get("activation") or "") == "Unactivated":
+                # Aktivləşməmiş telefonda IsAssociated=False etibarlı deyil (3uTools
+                # kimi alətlər də bunu tam dəqiq vermir) — "təmiz" YAZILMASIN, uydurma olar.
+                info["fmip"] = "NAMƏLUM ⚠ (telefon aktivləşməyib — statusu dəqiq yoxla)"
+            else:
+                info["fmip"] = "SÖNÜLÜ ✓ (təmiz, kilid yoxdur)"
         if ex.get("jailbreak") is not None:
             info["jailbreak"] = "VAR ⚠ (Cydia/Sileo/TrollStore tapıldı)" if ex["jailbreak"] \
                 else "Yoxdur ✓"
@@ -8119,6 +8125,62 @@ class SessionKeeper(threading.Thread):
                     pass
 
 
+def _round_rect_points(x1, y1, x2, y2, r):
+    return [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+
+
+class RoundButton(tk.Canvas):
+    """tk.Button əvəzinə oval küncli düymə. .config(text=, state=) dəstəklənir
+    ki, mövcud kodun `btn.config(...)` çağırışları dəyişmədən işləsin."""
+
+    def __init__(self, parent, text, command, bg, fg, active_bg, outline,
+                 font, height=28, radius=12):
+        super().__init__(parent, bg=parent["bg"], highlightthickness=0,
+                          height=height, bd=0, cursor="hand2")
+        self._cmd = command
+        self._bg, self._active_bg, self._fg, self._outline, self._font = (
+            bg, active_bg, fg, outline, font)
+        self._radius = radius
+        self._state = "normal"
+        self._text = text
+        self._hover = False
+        self.bind("<Configure>", self._redraw)
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Enter>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+
+    def _set_hover(self, v):
+        self._hover = v
+        self._redraw()
+
+    def _on_click(self, e):
+        if self._state != "disabled" and self._cmd:
+            self._cmd()
+
+    def config(self, **kw):
+        if "text" in kw:
+            self._text = kw.pop("text")
+        if "state" in kw:
+            self._state = kw.pop("state")
+        if "bg" in kw:
+            self._bg = kw.pop("bg")
+        self._redraw()
+
+    configure = config
+
+    def _redraw(self, _e=None):
+        self.delete("all")
+        w = self.winfo_width() or 100
+        h = self.winfo_height() or 28
+        r = min(self._radius, h // 2)
+        fill = self._active_bg if (self._hover and self._state != "disabled") else self._bg
+        pts = _round_rect_points(1, 1, w - 1, h - 1, r)
+        self.create_polygon(pts, smooth=True, fill=fill, outline=self._outline, width=1)
+        fg = self._fg if self._state != "disabled" else "#777777"
+        self.create_text(w // 2, h // 2, text=self._text, fill=fg, font=self._font)
+
+
 class App:
     BG = "#16181d"          # dərin tünd fon
     FG = "#4fd1c0"          # firuzəyi vurğu
@@ -8260,6 +8322,11 @@ class App:
             highlightbackground=self.LINE, highlightcolor=self.LINE,
             cursor="hand2", padx=6, pady=3)
         self.btn_exit_recovery.pack(side="left", expand=True, fill="x", padx=(0, 3))
+        self.btn_test = RoundButton(rec_row, "TEST", self.open_test_panel,
+                                     bg=self.BTN_BG, fg=self.INFO_FG,
+                                     active_bg=self.BTN_ACTIVE_BG, outline=self.LINE,
+                                     font=(UI_FONT, 8))
+        self.btn_test.pack(side="left", expand=True, fill="x", padx=3)
         self.btn_update_db = self._tile(rec_row, "Baza yenilə", self.update_db)
         self.btn_update_db.pack(side="left", expand=True, fill="x", padx=(3, 0))
 
@@ -10308,6 +10375,92 @@ class App:
     def _db_status_refresh(self):
         self._db_status = ModelDbUpdater._status()
         self._refresh_status()
+
+    def open_test_panel(self):
+        """'TEST' düyməsi: ADB ilə qoşulu Android telefonda sadə özünü-yoxlama
+        paneli. Yalnız OXUMA/qısa təsir əmrləri (dumpsys, pm list, qısa
+        vibrasiya) — heç bir yazma/flash əmri yoxdur, risk yoxdur."""
+        win = getattr(self, "win_test", None)
+        if win is not None and win.winfo_exists():
+            win.lift()
+            return
+        w = self.win_test = tk.Toplevel(self.root)
+        w.title("Testlər")
+        w.attributes("-topmost", True)
+        w.configure(bg=self.BG)
+        w.resizable(False, False)
+        pad = 8
+
+        serials = list(getattr(self.adb_watcher, "_known", set()))
+        result_var = tk.StringVar(
+            value="Android telefon tapılmadı (USB debugging aktiv olmalıdır)." if not serials
+            else "Nəticə üçün bir test seç.")
+
+        tk.Label(w, text="Cihaz testləri (ADB)", bg=self.BG, fg=self.STATUS_FG,
+                 font=(UI_FONT, 9, "bold")).pack(anchor="w", padx=pad, pady=(pad, 2))
+        tk.Label(w, textvariable=result_var, bg=self.BG, fg=self.MUT, font=(UI_FONT, 8),
+                 wraplength=320, justify="left").pack(anchor="w", padx=pad, pady=(0, 8))
+
+        def run(cmd, label, parse=None):
+            if not serials:
+                result_var.set("Android telefon tapılmadı (ADB).")
+                return
+            serial = serials[0]
+            result_var.set(f"{label}: oxunur...")
+
+            def work():
+                try:
+                    with _ADB_LOCK:
+                        _adb_server_start()
+                        out = subprocess.run(
+                            [ADB_EXE, "-s", serial, "shell", cmd],
+                            capture_output=True, text=True, encoding="utf-8",
+                            errors="ignore", timeout=10,
+                            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                        ).stdout
+                        adb_release()
+                    text = (parse(out) if parse else out.strip()) or "Bu cihazda dəstəklənmir"
+                except Exception as e:
+                    text = "Bu cihazda dəstəklənmir"
+                    log_error("test_panel", e)
+                self.root.after(0, lambda: result_var.set(f"{label}: {text}"))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _vibrate():
+            run("cmd vibrator_manager vibrate 400 test 2>/dev/null || "
+                "cmd vibrator vibrate 400 test 2>/dev/null", "Vibrasiya",
+                lambda o: "Göndərildi ✔")
+
+        def _sensors():
+            def parse(out):
+                names = [l.split(":", 1)[1].strip() for l in out.splitlines()
+                         if "Name:" in l or "name:" in l]
+                return ", ".join(names[:6]) if names else None
+            run("dumpsys sensorservice | grep -i name | head -20", "Sensorlar", parse)
+
+        def _gps():
+            run("dumpsys location | grep -m1 -i 'fix\\|last location'", "GPS",
+                lambda o: o.strip() or None)
+
+        def _fp():
+            run("pm list features | grep -i fingerprint", "Barmaq izi",
+                lambda o: "Var ✔" if o.strip() else "Yoxdur")
+
+        def _hz():
+            run("dumpsys display | grep -m1 -i 'refresh-rate\\|fps'", "Ekran Hz",
+                lambda o: o.strip() or None)
+
+        tests_row = tk.Frame(w, bg=self.BG)
+        tests_row.pack(fill="x", padx=pad, pady=(0, 4))
+        for text, fn in (("Vibrasiya", _vibrate), ("Sensorlar", _sensors),
+                          ("GPS", _gps), ("Barmaq izi", _fp), ("Ekran Hz", _hz)):
+            self._tile(tests_row, text, fn, font=(UI_FONT, 8)).pack(
+                side="left", expand=True, fill="x", padx=2)
+
+        tk.Label(w, text="Qeyd: yalnız oxuma/qısa testlər — heç bir yazma əmri yoxdur.",
+                 bg=self.BG, fg=self.MUT, font=(UI_FONT, 7)).pack(
+            anchor="w", padx=pad, pady=(0, pad))
 
     def refresh_devices(self):
         """'Yenilə' düyməsi: ADB tapmadığı/köhnəlmiş oxuduğu telefonu dərhal
