@@ -8322,13 +8322,18 @@ class App:
             highlightbackground=self.LINE, highlightcolor=self.LINE,
             cursor="hand2", padx=6, pady=3)
         self.btn_exit_recovery.pack(side="left", expand=True, fill="x", padx=(0, 3))
-        self.btn_test = RoundButton(rec_row, "TEST", self.open_test_panel,
+        self.btn_update_db = self._tile(rec_row, "Baza yenilə", self.update_db)
+        self.btn_update_db.pack(side="left", expand=True, fill="x", padx=(3, 0))
+
+        # TEST öz sətrində — pəncərə 286px sabit enli, 3-cü düymə əvvəlki
+        # sətirdə "Baza yenilə"-ni kənara çıxarıb görünməz edirdi.
+        test_row = tk.Frame(self.full, bg=self.BG)
+        test_row.pack(fill="x", padx=6, pady=(6, 0))
+        self.btn_test = RoundButton(test_row, "TEST", self.open_test_panel,
                                      bg=self.BTN_BG, fg=self.INFO_FG,
                                      active_bg=self.BTN_ACTIVE_BG, outline=self.LINE,
                                      font=(UI_FONT, 8))
-        self.btn_test.pack(side="left", expand=True, fill="x", padx=3)
-        self.btn_update_db = self._tile(rec_row, "Baza yenilə", self.update_db)
-        self.btn_update_db.pack(side="left", expand=True, fill="x", padx=(3, 0))
+        self.btn_test.pack(fill="x")
 
         # Qeydiyyat / CSC / Yenilə: bir sətirdə yan-yana.
         action_row = tk.Frame(self.full, bg=self.BG)
