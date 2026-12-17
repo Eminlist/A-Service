@@ -1,6 +1,7 @@
 name: Delete old runs
 
 # Keeps the newest 10 runs of every workflow and deletes older finished ones.
+# Failed runs are never deleted.
 on:
   schedule:
     - cron: '17 3 * * 0'
@@ -21,10 +22,10 @@ jobs:
           KEEP: '10'
         run: |
           gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
-            --jq '.workflow_runs[] | [.workflow_id, .id, .status, .created_at] | @tsv' \
-            | sort -t$'\t' -k1,1n -k4,4r \
+            --jq '.workflow_runs[] | [.workflow_id, .id, .status, (.conclusion // "none"), .created_at] | @tsv' \
+            | sort -t$'\t' -k1,1n -k5,5r \
             | awk -F'\t' -v keep="$KEEP" -v cur="$CURRENT" \
-                '{ c[$1]++; if (c[$1] > keep && $3 == "completed" && $2 != cur) print $2 }' \
+                '{ c[$1]++; if (c[$1] > keep && $3 == "completed" && $4 != "failure" && $2 != cur) print $2 }' \
             | while read -r id; do
                 gh api -X DELETE "repos/$REPO/actions/runs/$id" && echo "Deleted: $id"
               done
