@@ -1,10 +1,10 @@
 name: Delete old runs
 
-# Keeps the newest 10 runs of every workflow and deletes older finished ones.
-# Failed runs are never deleted.
+# Keeps only the newest 5 failed runs of the repository and deletes every
+# other finished run. Runs that are still going are never touched.
 on:
   schedule:
-    - cron: '17 3 * * 0'
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -19,13 +19,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           CURRENT: ${{ github.run_id }}
-          KEEP: '10'
+          KEEP_FAILED: '5'
         run: |
           gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
-            --jq '.workflow_runs[] | [.workflow_id, .id, .status, (.conclusion // "none"), .created_at] | @tsv' \
-            | sort -t$'\t' -k1,1n -k5,5r \
-            | awk -F'\t' -v keep="$KEEP" -v cur="$CURRENT" \
-                '{ c[$1]++; if (c[$1] > keep && $3 == "completed" && $4 != "failure" && $2 != cur) print $2 }' \
+            --jq '.workflow_runs[] | [.id, .status, (.conclusion // "none"), .created_at] | @tsv' \
+            | sort -t$'\t' -k4,4r \
+            | awk -F'\t' -v keep="$KEEP_FAILED" -v cur="$CURRENT" \
+                '$2 != "completed" || $1 == cur { next }
+                 $3 == "failure" { f++; if (f <= keep) next }
+                 { print $1 }' \
             | while read -r id; do
                 gh api -X DELETE "repos/$REPO/actions/runs/$id" && echo "Deleted: $id"
               done
