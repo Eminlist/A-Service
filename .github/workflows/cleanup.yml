@@ -1,6 +1,9 @@
 name: Delete old runs
 
+# Keeps the newest 10 runs of every workflow and deletes older finished ones.
 on:
+  schedule:
+    - cron: '17 3 * * 0'
   workflow_dispatch:
 
 permissions:
@@ -10,15 +13,18 @@ jobs:
   clean:
     runs-on: ubuntu-latest
     steps:
-      - name: Delete all workflow runs
+      - name: Delete old workflow runs
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           CURRENT: ${{ github.run_id }}
+          KEEP: '10'
         run: |
-          ids=$(gh api --paginate "repos/$REPO/actions/runs?per_page=100" --jq '.workflow_runs[].id')
-          for id in $ids; do
-            if [ "$id" != "$CURRENT" ]; then
-              gh api -X DELETE "repos/$REPO/actions/runs/$id" && echo "Silindi: $id"
-            fi
-          done
+          gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
+            --jq '.workflow_runs[] | [.workflow_id, .id, .status, .created_at] | @tsv' \
+            | sort -t$'\t' -k1,1n -k4,4r \
+            | awk -F'\t' -v keep="$KEEP" -v cur="$CURRENT" \
+                '{ c[$1]++; if (c[$1] > keep && $3 == "completed" && $2 != cur) print $2 }' \
+            | while read -r id; do
+                gh api -X DELETE "repos/$REPO/actions/runs/$id" && echo "Deleted: $id"
+              done
