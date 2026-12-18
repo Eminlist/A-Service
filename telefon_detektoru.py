@@ -7218,7 +7218,45 @@ class GovImeiChecker:
         self.proc = None
         time.sleep(0.6)
 
+    def _reconnect_ws(self):
+        """Chrome DevTools bağlantısı qopubsa (məs. giriş səhifəsindən my.gov.az-a
+        keçəndə WinError 10054) eyni Chrome-un açıq səhifəsinə yenidən qoşulur."""
+        import urllib.request
+        if not hasattr(self, "proc") or self.proc is None or self.proc.poll() is not None:
+            return False
+        for _ in range(10):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=2) as r:
+                    tabs = json.loads(r.read().decode())
+                pages = [t for t in tabs if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+                if pages:
+                    try:
+                        if self.ws:
+                            self.ws.close()
+                    except Exception:
+                        pass
+                    self.ws = _MiniWS(pages[0]["webSocketDebuggerUrl"])
+                    for m in ("Network.enable", "DOMStorage.enable"):
+                        try:
+                            self._cmd_once(m, None)
+                        except Exception:
+                            pass
+                    log_at("GOV", "Chrome bağlantısı bərpa olundu")
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.4)
+        return False
+
     def _cmd(self, method, params=None):
+        try:
+            return self._cmd_once(method, params)
+        except OSError:
+            if not self._reconnect_ws():
+                raise
+            return self._cmd_once(method, params)
+
+    def _cmd_once(self, method, params=None):
         self._id += 1
         my = self._id
         self.ws.send(json.dumps({"id": my, "method": method, "params": params or {}}))
