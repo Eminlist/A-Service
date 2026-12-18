@@ -7900,7 +7900,7 @@ class GovImeiChecker:
                     item["note"] = "bəyan: cavab tanınmadı"
             log_at("GOV", f"bəyan {imei}: {(time.perf_counter() - t_im) * 1000:.0f} ms")
 
-    def _reg_loop(self, imeis, res, on_status, stop, goto=True):
+    def _reg_loop(self, imeis, res, on_status, stop, goto=True, visible=False):
         """my.gov.az qeydiyyat: səhifə BİR DƏFƏ açılır, «MÜRACİƏT ET» bir dəfə
         (lazım olsa ikinci dəfə) basılır, sonra hər IMEI yazılıb yoxlanılır.
         Cavab modalı bir kliklə bağlanır — səhifə YENİDƏN AÇILMIR."""
@@ -7909,17 +7909,40 @@ class GovImeiChecker:
         end = time.time() + 15    # 25s -> 15s
         pressed = 0
         signed = False
+        idp_until = None
+        bounce = 0
         while time.time() < end:
             if stop():
                 res["stopped"] = True
                 return
             href = self._js("location.href") or ""
+            if ("mygovid.gov.az" in href and ("/auth" in href or "grant-permission" in href)
+                    and visible and (idp_until is None or time.time() < idp_until)):
+                # Visible Chrome: wait until the user finishes login/consent
+                # (it used to give up at once with "login required").
+                if idp_until is None:
+                    idp_until = time.time() + 150
+                    on_status("Chrome-da giriş/icazəni tamamlayın — yoxlama avtomatik davam edir")
+                end = max(end, time.time() + 15)
+                time.sleep(0.5)
+                continue
             if "mygovid.gov.az" in href and ("/auth" in href or "grant-permission" in href):
                 res["need_login"] = True
                 res["note"] = "my.gov.az girişi tələb olunur"
                 self.mark_logout("IDP giriş səhifəsi")
                 self.clear_state()     # sessiya qəbul edilmədi — yenidən giriş lazımdır
                 return
+            if (signed and bounce < 3 and "mygovid.gov.az" in href
+                    and "/auth" not in href and "grant-permission" not in href):
+                # mygov ID is already logged in and left us on its home page
+                # instead of returning to my.gov.az: open the service again.
+                bounce += 1
+                log_at("GOV", f"mygov ID ana səhifəsi — xidmətə qayıdılır ({bounce})")
+                self._goto(gov_service_url())
+                signed = False
+                pressed = 0
+                end = max(end, time.time() + 15)
+                continue
             if self._js(self._HAS_INPUT_JS):
                 self.mark_login()          # sessiya canlıdır (forma açıldı)
                 break
@@ -7977,7 +8000,7 @@ class GovImeiChecker:
                          for im in imeis},
                "note": None, "stopped": False, "need_login": False}
         try:
-            self._reg_loop(imeis, res, on_status, lambda: False, goto=True)
+            self._reg_loop(imeis, res, on_status, lambda: False, goto=True, visible=visible)
         except _GovCaptcha:
             out["note"] = "qeydiyyat: captcha çıxdı"
         except Exception as e:
@@ -8002,7 +8025,7 @@ class GovImeiChecker:
         if url == gov_service_url():
             res = {"items": {imei: {"decl": None, "reg": None, "note": None, "date": None}},
                    "note": None, "stopped": False, "need_login": False}
-            self._reg_loop([imei], res, on_status, lambda: False, goto=False)
+            self._reg_loop([imei], res, on_status, lambda: False, goto=False, visible=True)
             return res["items"][imei].get("reg")
         self._goto(url)
         text = self._submit(imei, kw, True)
