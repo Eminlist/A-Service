@@ -7723,30 +7723,39 @@ class GovImeiChecker:
         self._kill_stale()
         on_status("Chrome açıldı — giriş edin (parolu saxlaya bilərsiniz)")
         self._launch(GOV_LOGIN_URL, True)
+        log_at("GOV", "giriş Chrome-u açıldı")
         self._cmd("Network.enable")
         saw_auth = False
         logged = False
         try:
             end = time.time() + 120    # 600s -> 120s (2 dəq)
+            last_href = None
             while time.time() < end and self.proc.poll() is None:
                 time.sleep(1.0)        # 1.5s -> 1.0s
                 try:
                     href = self._js("location.href") or ""
-                except Exception:
+                except Exception as e:
+                    log_at("GOV", f"giriş: href oxunmadı: {e}")
                     continue
+                if href != last_href:
+                    last_href = href
+                    log_at("GOV", f"giriş: səhifə {href}")
                 if "/auth" in href:
                     saw_auth = True
                 elif "mygovid.gov.az" in href:
                     logged = True
                     break
             if not logged:
+                log_at("GOV", "giriş: aşkarlanmadı (vaxt bitdi və ya Chrome bağlandı)")
                 return None
             if saw_auth:      # giriş indicə edilib — parolu saxlamaq üçün vaxt ver
                 for left in range(14, 0, -1):
                     on_status(f"Giriş olundu — parolu saxlayın ({left} san), sonra yoxlama davam edir")
                     time.sleep(1)
             self.mark_login()      # giriş uğurlu — sessiya ölçməsi başlayır
+            log_at("GOV", "giriş: sessiya saxlanır")
             self.save_state()
+            log_at("GOV", "giriş: my.gov.az xidmətinə keçilir")
             return self._reg_all(imeis, on_status, True)
         finally:
             # Chrome BAĞLANMIR: sessiya proqram bağlanana qədər açıq qalır
